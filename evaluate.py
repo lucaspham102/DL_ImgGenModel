@@ -52,6 +52,20 @@ def main():
         model.eval()
         sample_fn = model.sample
         model_label = "vae"
+    elif args.model == "dcgan":
+        from models.dcgan import DCGAN
+        from utils.logger import load_checkpoint
+        cfg = {}
+        if args.ckpt:
+            # Đọc nz/ngf/ndf từ config đã lưu để dựng đúng kiến trúc trước khi nạp trọng số.
+            cfg = torch.load(args.ckpt, map_location="cpu", weights_only=False).get("config") or {}
+        model = DCGAN(nz=cfg.get("nz", 100), ngf=cfg.get("ngf", 64), ndf=cfg.get("ndf", 64)).to(device)
+        if args.ckpt:
+            load_checkpoint(args.ckpt, models={"G": model.generator}, map_location=device, restore_rng=False)
+            print(f"[+] Đã nạp checkpoint DCGAN (Generator) từ: {args.ckpt}")
+        model.eval()
+        sample_fn = model.sample
+        model_label = "dcgan"
     else:
         raise NotImplementedError(
             f"Khi các thành viên code xong VAE,DCGAN,DDPM, nạp checkpoint và gán `sample_fn = model.sample` tại đây."

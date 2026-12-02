@@ -111,6 +111,17 @@ Mở `My Drive/DL_ImgGenModel_storage/checkpoints/` trong Google Drive để t�
 - Cell 6 (Fashion-MNIST, 2.000 ảnh train, 5 epoch): `sanity_local/vae_sanity_fashion_mnist.zip`.
 - Cell 7 (toàn bộ tập train): `vae_train_<dataset>.zip`.
 
+### Huấn luyện DCGAN
+
+Kiến trúc nằm trong `models/dcgan/dcgan.py`: Generator `z(100) → 3×64×64` (Tanh) và Discriminator `3×64×64 → logit`, theo đúng quy tắc của bài báo DCGAN. Loss là BCE-with-logits, G dùng non-saturating loss. Optimizer là Adam với `lr=2e-4` và `betas=(0.5, 0.999)`.
+
+- Kiểm tra nhanh: `python models/dcgan/train.py --dataset fashion_mnist --subset 2000 --epochs 5 --ckpt-dir outputs/checkpoints/sanity_dcgan`
+- Train đầy đủ: `python models/dcgan/train.py --dataset celeba --epochs 25 --backend wandb`
+- Train tiếp: thêm `--resume outputs/checkpoints/dcgan_celeba_last.pt`. Khi resume, `fixed_noise` được giữ nguyên để ảnh theo dõi qua các epoch so sánh được với nhau.
+- Đánh giá: `python evaluate.py --model dcgan --dataset celeba --ckpt outputs/checkpoints/dcgan_celeba_last.pt`
+
+Checkpoint lưu cả hai mạng `{"G", "D"}` và hai optimizer. GAN không có validation loss để chọn checkpoint "best", vì vậy script luôn ghi `dcgan_<dataset>_last.pt` và lưu thêm snapshot `dcgan_<dataset>_epochXXX.pt` mỗi `--save-every` epoch (mặc định 5). Có thể chạy `evaluate.py` để tính FID trên từng snapshot rồi chọn snapshot tốt nhất. Ảnh sinh được lưu trong `outputs/samples/dcgan/`. Các metric cần theo dõi là `loss_D`, `loss_G`, `D(x)` và `D(G(z))`. Nếu `D(x)` gần 1 còn `D(G(z))` gần 0 kéo dài thì D đang áp đảo; khi đó thử `--real-label 0.9`.
+
 ## 📈 Pipeline Đánh Giá (`utils/evaluation.py` & `evaluate.py`)
 
 Một pipeline đánh giá duy nhất dùng chung cho cả 3 mô hình (VAE, DCGAN, DDPM), gồm 3 nhóm chỉ số:
@@ -181,7 +192,7 @@ DL_ImgGenModel/
 ├── models/                    # Kiến trúc 3 mô hình sinh ảnh
 │   ├── __init__.py
 │   ├── vae/                   # vae.py và train.py cho Variational Autoencoder
-│   ├── dcgan/                 # Phần dành cho DCGAN trong lộ trình
+│   ├── dcgan/                 # dcgan.py và train.py cho Deep Convolutional GAN
 │   └── ddpm/                  # Phần dành cho DDPM trong lộ trình
 ├── utils/                     # Các module tiện ích và đánh giá dùng chung
 │   ├── __init__.py
@@ -191,7 +202,7 @@ DL_ImgGenModel/
 ├── outputs/                   # Ảnh sinh mẫu (samples/) và kết quả đánh giá (.json)
 ├── train_colab.ipynb          # Huấn luyện VAE trên Colab
 ├── evaluate.py                # Script chạy pipeline đánh giá độc lập
-├── smoke_test.py              # Smoke test dữ liệu, VAE, checkpoint, logging và đánh giá
+├── smoke_test.py              # Smoke test dữ liệu, VAE, DCGAN, checkpoint, logging và đánh giá
 ├── LOGGING.md                 # Hướng dẫn logging (W&B / TensorBoard)
 ├── requirements.txt           # Danh sách các thư viện phụ thuộc
 ├── .gitignore                 # Bỏ qua data nặng, checkpoints, wandb, cache và file rác

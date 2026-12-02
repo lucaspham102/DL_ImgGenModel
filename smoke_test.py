@@ -23,6 +23,8 @@ from torch.utils.data import DataLoader, TensorDataset
 
 import evaluate
 from data import dataloader
+from models.dcgan import DCGAN, Discriminator, Generator
+from models.dcgan import train as dcgan_train
 from models.vae import VAE, train
 from utils.evaluation import compute_diversity_score, ensure_01_unit8_rgb
 from utils.logger import Logger, load_checkpoint, save_checkpoint, set_seed
@@ -169,6 +171,58 @@ class VAEModelTest(unittest.TestCase):
         for shape in ((3, 64, 64), (1, 1, 64, 64), (1, 3, 32, 64)):
             with self.subTest(shape=shape), self.assertRaises(ValueError):
                 model(torch.zeros(shape))
+
+class DCGANModelTest(unittest.TestCase):
+    def setUp(self):
+        set_seed(0)
+
+    def test_shapes_range_and_init(self):
+        model = DCGAN(nz=16, ngf=8, ndf=8)
+        images = model(torch.randn(3, 16))
+        self.assertEqual(images.shape, (3, 3, 64, 64))
+        self.assertLessEqual(images.abs().max().item(), 1.0)
+        self.assertEqual(model.discriminator(images).shape, (3,))
+        conv = model.generator.net[0].weight
+        self.assertAlmostEqual(conv.std().item(), 0.02, delta=0.005)
+
+    def test_losses_match_hand_calculation(self):
+        real, fake = torch.tensor([2.0, -1.0]), torch.tensor([0.5, -3.0])
+        log_sig = torch.nn.functional.logsigmoid
+        d = DCGAN.discriminator_loss(real, fake, real_label=0.9)
+        expected_real = -(0.9 * log_sig(real) + 0.1 * log_sig(-real)).mean()
+        torch.testing.assert_close(d["loss_real"], expected_real)
+        torch.testing.assert_close(d["loss_fake"], -log_sig(-fake).mean())
+        torch.testing.assert_close(DCGAN.generator_loss(fake), -log_sig(fake).mean())
+
+    def test_training_step_updates_only_target_network(self):
+        model = DCGAN(nz=8, ngf=4, ndf=4)
+        g_before = [p.clone() for p in model.generator.parameters()]
+        d_before = [p.clone() for p in model.discriminator.parameters()]
+        opt_d = torch.optim.Adam(model.discriminator.parameters(), lr=1e-2)
+        fake = model(torch.randn(4, 8)).detach()
+        loss = DCGAN.discriminator_loss(model.discriminator(torch.rand(4, 3, 64, 64) * 2 - 1),
+                                        model.discriminator(fake))["loss"]
+        loss.backward()
+        opt_d.step()
+        self.assertTrue(all(torch.equal(a, b) for a, b in zip(g_before, model.generator.parameters())))
+        self.assertFalse(all(torch.equal(a, b) for a, b in zip(d_before, model.discriminator.parameters())))
+
+    def test_sample_preserves_mode_and_interpolates(self):
+        model = DCGAN(nz=8, ngf=4, ndf=4).train()
+        self.assertEqual(model.sample(5).shape, (5, 3, 64, 64))
+        self.assertTrue(model.generator.training)
+        frames = model.interpolate(torch.zeros(8), torch.ones(8), steps=4)
+        self.assertEqual(frames.shape, (4, 3, 64, 64))
+        self.assertTrue(model.generator.training)
+
+    def test_invalid_input(self):
+        with self.assertRaises(ValueError):
+            Generator(nz=0)
+        with self.assertRaises(ValueError):
+            Discriminator()(torch.zeros(1, 3, 32, 32))
+        with self.assertRaises(ValueError):
+            Generator(nz=8)(torch.zeros(1, 9))
+
 
 class VAECheckpointTest(unittest.TestCase):
     def setUp(self):
@@ -356,6 +410,35 @@ class PipelineTest(TemporaryProjectTest):
         torch.testing.assert_close(rgb, expected)
         metrics = compute_diversity_score(gray.repeat(3, 1, 1, 1), use_lpips=False)
         self.assertEqual((metrics["pixel_std"], metrics["pairwise_L2"]), (0., 0.))
+
+
+    def test_dcgan_train_resume_and_evaluate(self):
+        self.create_celeba()
+        command = ["train.py", "--dataset", "celeba", "--data-root", "data", "--batch-size", "2",
+                   "--nz", "8", "--ngf", "4", "--ndf", "4", "--backend", "tensorboard",
+                   "--ckpt-dir", "ckpt", "--save-every", "2"]
+        last = Path("ckpt/dcgan_celeba_last.pt")
+        with patch.dict(dataloader.CELEBA_EXPECTED_COUNTS, {"0": 4, "1": 2, "2": 3}):
+            for epoch in (1, 2):
+                args = command + ["--epochs", str(epoch)]
+                if epoch == 2:
+                    noise = load_checkpoint(last, {}, restore_rng=False)["extra"]["fixed_noise"]
+                    args.extend(["--resume", str(last)])
+                with patch.object(sys, "argv", args):
+                    dcgan_train.main()
+                info = load_checkpoint(last, {}, restore_rng=False)
+                self.assertEqual((info["epoch"], info["step"]), (epoch, epoch * 2))
+                self.assertTrue(all(math.isfinite(v) for v in info["extra"]["train_metrics"].values()))
+            torch.testing.assert_close(info["extra"]["fixed_noise"], noise)
+            self.assertTrue(Path("ckpt/dcgan_celeba_epoch002.pt").is_file())
+            args = ["evaluate.py", "--model", "dcgan", "--dataset", "celeba", "--ckpt", str(last),
+                    "--batch-size", "2", "--num-samples", "3", "--no-fid", "--no-lpips"]
+            with patch.object(sys, "argv", args):
+                evaluate.main()
+        report = json.loads(Path("outputs/eval_dcgan_celeba.json").read_text(encoding="utf-8"))
+        self.assertEqual((report["model"], report["num_samples"]), ("dcgan", 3))
+        self.assertGreater(report["diversity"]["pairwise_L2"], 0)
+        self.assertTrue(any(Path("outputs/samples/dcgan").rglob("*.png")))
 
 
 class LoggerCheckpointTest(TemporaryProjectTest):
