@@ -22,6 +22,14 @@ def parse_args():
     parser.add_argument("--batch-size", type=int, default=64)
     parser.add_argument("--no-fid", action="store_true", help="Bỏ qua tính FID khi chỉ muốn test nhanh tốc độ")
     parser.add_argument("--no-lpips", action="store_true", help="Bỏ qua tính LPIPS")
+    parser.add_argument("--sampler", type=str, default="ddpm", choices=["ddpm", "ddim"],
+                        help="Bộ lấy mẫu cho DDPM (ddpm hoặc ddim)")
+    parser.add_argument("--sample-steps", type=int, default=None,
+                        help="Số bước khử nhiễu khi dùng --sampler ddim (mặc định min(50, T))")
+    parser.add_argument("--eta", type=float, default=0.0,
+                        help="Tham số ngẫu nhiên eta cho DDIM (0.0 = xác định, 1.0 = ngẫu nhiên)")
+    parser.add_argument("--no-ema", action="store_true",
+                        help="Không dùng trọng số EMA của DDPM ngay cả khi checkpoint có lưu EMA")
     parser.add_argument("--test-dummy", action="store_true", help="Chạy thử pipeline bằng bộ sinh nhiễu giả lập")
     return parser.parse_args()
 
@@ -31,7 +39,10 @@ def main():
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"[*] Thiết bị đánh giá: {device}")
 
-    # Tải test_loader từ data/dataloader.py của Thành viên 1
+    if not args.test_dummy and not args.ckpt:
+        print("[!] Cảnh báo: Chưa truyền --ckpt, mô hình sẽ chạy đánh giá với trọng số khởi tạo ngẫu nhiên.")
+
+    # Tải test_loader từ data/dataloader.py
     _, _, test_loader = get_dataloaders(
         name=args.dataset,
         root="./data",
@@ -45,9 +56,15 @@ def main():
     elif args.model == "vae":
         from models.vae import VAE
         from utils.logger import load_checkpoint
-        model = VAE(in_channels=3, latent_dim=128).to(device)
+        cfg = {}
         if args.ckpt:
-            load_checkpoint(args.ckpt, models={"vae": model}, map_location=device)
+            cfg = torch.load(args.ckpt, map_location="cpu", weights_only=False).get("config") or {}
+        model = VAE(
+            in_channels=cfg.get("in_channels", 3),
+            latent_dim=cfg.get("latent_dim", 128),
+        ).to(device)
+        if args.ckpt:
+            load_checkpoint(args.ckpt, models={"vae": model}, map_location=device, restore_rng=False)
             print(f"[+] Đã nạp checkpoint VAE từ: {args.ckpt}")
         model.eval()
         sample_fn = model.sample
@@ -66,10 +83,45 @@ def main():
         model.eval()
         sample_fn = model.sample
         model_label = "dcgan"
-    else:
-        raise NotImplementedError(
-            f"Khi các thành viên code xong VAE,DCGAN,DDPM, nạp checkpoint và gán `sample_fn = model.sample` tại đây."
+    elif args.model == "ddpm":
+        from models.ddpm import SmallDDPM
+        from utils.logger import load_checkpoint
+        ckpt_state = {}
+        cfg = {}
+        if args.ckpt:
+            ckpt_state = torch.load(args.ckpt, map_location="cpu", weights_only=False)
+            cfg = ckpt_state.get("config") or {}
+        model = SmallDDPM(
+            in_channels=cfg.get("in_channels", 3),
+            image_size=cfg.get("image_size", 64),
+            base_channels=cfg.get("base_channels", 64),
+            timesteps=cfg.get("timesteps", 500),
+            schedule=cfg.get("schedule", "linear"),
+        ).to(device)
+        if args.ckpt:
+            saved_models = ckpt_state.get("models") or {}
+            if "ema" in saved_models and not args.no_ema:
+                load_checkpoint(args.ckpt, models={"ema": model}, map_location=device, restore_rng=False)
+                print(f"[+] Đã nạp trọng số EMA cho DDPM từ: {args.ckpt}")
+            else:
+                load_checkpoint(args.ckpt, models={"ddpm": model}, map_location=device, restore_rng=False)
+                print(f"[+] Đã nạp trọng số raw DDPM từ: {args.ckpt}")
+        model.eval()
+        sample_fn = lambda n, dev: model.sample(
+            n, device=dev, sampler=args.sampler, sample_steps=args.sample_steps, eta=args.eta
         )
+        if args.sampler == "ddim":
+            steps_tag = args.sample_steps if args.sample_steps is not None else min(50, model.timesteps)
+            model_label = f"ddpm_ddim{steps_tag}"
+            if args.eta > 0.0:
+                eta_tag = f"{args.eta:g}".replace(".", "p")
+                model_label = f"{model_label}_eta{eta_tag}"
+        else:
+            model_label = "ddpm"
+        if args.no_ema:
+            model_label = f"{model_label}_noema"
+    else:
+        raise ValueError(f"Mô hình không được hỗ trợ: {args.model}")
 
     results = evaluate_model(
         model_name=model_label.strip(),
