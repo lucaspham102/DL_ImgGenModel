@@ -10,7 +10,7 @@ Gồm các thành phần thuần PyTorch, tách khối rõ ràng:
 """
 
 import math
-from typing import Optional, Tuple
+from typing import Optional, Tuple, Union
 
 import torch
 import torch.nn as nn
@@ -475,5 +475,296 @@ class SmallDDPM(nn.Module):
                 frames = [frames[i] for i in sel]
 
             return torch.stack(frames, dim=0)
+        finally:
+            self.train(was_training)
+
+    @staticmethod
+    def _randn_like_with_gen(
+        tensor: torch.Tensor,
+        generator: Optional[torch.Generator] = None,
+    ) -> torch.Tensor:
+        """Sinh nhiễu chuẩn tắc cùng shape/device/dtype với tensor, hỗ trợ generator cục bộ."""
+        if generator is not None:
+            return torch.randn(
+                tensor.shape,
+                device=tensor.device,
+                dtype=tensor.dtype,
+                generator=generator,
+            )
+        return torch.randn_like(tensor)
+
+    def _build_ddim_steps(self, sample_steps: Optional[int], eta: float, device: torch.device) -> list:
+        """Tạo dãy bước thời gian giảm dần cho DDIM khớp _ddim_sample."""
+        steps = min(sample_steps or min(50, self.timesteps), self.timesteps)
+        if steps < 1:
+            raise ValueError("sample_steps phải >= 1")
+        if eta < 0.0:
+            raise ValueError("eta phải >= 0.0")
+
+        indices = torch.linspace(self.timesteps - 1, 0, steps, device=device).round().long()
+        step_seq = torch.unique_consecutive(indices).tolist()
+        if step_seq[-1] != 0:
+            step_seq.append(0)
+        return step_seq
+
+    @torch.no_grad()
+    def _p_sample_step(
+        self,
+        x_t: torch.Tensor,
+        t_index: int,
+        generator: Optional[torch.Generator] = None,
+    ) -> torch.Tensor:
+        """1 bước khử nhiễu ngược DDPM giống p_sample nhưng hỗ trợ generator cục bộ."""
+        batch_size = x_t.shape[0]
+        t = torch.full((batch_size,), t_index, device=x_t.device, dtype=torch.long)
+        pred_noise = self.unet(x_t, t)
+
+        sqrt_ac = self._extract(self.sqrt_alphas_cumprod, t, x_t.shape)
+        sqrt_om = self._extract(self.sqrt_one_minus_alphas_cumprod, t, x_t.shape)
+        pred_x0 = ((x_t - sqrt_om * pred_noise) / sqrt_ac).clamp(-1.0, 1.0)
+
+        coef1 = self._extract(self.posterior_mean_coef1, t, x_t.shape)
+        coef2 = self._extract(self.posterior_mean_coef2, t, x_t.shape)
+        mean = coef1 * pred_x0 + coef2 * x_t
+
+        if t_index == 0:
+            return mean
+        var = self._extract(self.posterior_variance, t, x_t.shape)
+        return mean + torch.sqrt(var) * self._randn_like_with_gen(x_t, generator)
+
+    @torch.no_grad()
+    def _ddim_step(
+        self,
+        x_t: torch.Tensor,
+        t_cur: int,
+        t_prev: Optional[int],
+        eta: float = 1.0,
+        generator: Optional[torch.Generator] = None,
+    ) -> torch.Tensor:
+        """1 bước khử nhiễu ngược DDIM tổng quát (eta) kèm Consistent Clamping."""
+        batch_size = x_t.shape[0]
+        t = torch.full((batch_size,), t_cur, device=x_t.device, dtype=torch.long)
+        pred_noise = self.unet(x_t, t)
+
+        alpha_bar_t = self._extract(self.alphas_cumprod, t, x_t.shape)
+        pred_x0 = ((x_t - torch.sqrt(1.0 - alpha_bar_t) * pred_noise) / torch.sqrt(alpha_bar_t)).clamp(-1.0, 1.0)
+
+        if t_prev is None or t_prev < 0:
+            return pred_x0
+
+        pred_eps = (x_t - torch.sqrt(alpha_bar_t) * pred_x0) / torch.sqrt(1.0 - alpha_bar_t)
+        alpha_bar_prev = self.alphas_cumprod[t_prev]
+        sigma_t = eta * torch.sqrt(
+            ((1.0 - alpha_bar_prev) / (1.0 - alpha_bar_t)) * (1.0 - alpha_bar_t / alpha_bar_prev)
+        )
+        dir_xt = torch.sqrt((1.0 - alpha_bar_prev - sigma_t ** 2).clamp(min=0.0)) * pred_eps
+        x_prev = torch.sqrt(alpha_bar_prev) * pred_x0 + dir_xt
+        if eta > 0.0:
+            x_prev = x_prev + sigma_t * self._randn_like_with_gen(x_t, generator)
+        return x_prev
+
+    @torch.no_grad()
+    def sample_with_trajectory(
+        self,
+        num_samples: int,
+        device: Optional[torch.device] = None,
+        sampler: str = "ddim",
+        sample_steps: Optional[int] = 50,
+        eta: float = 1.0,
+        num_frames: int = 8,
+        seed: Optional[int] = None,
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        """
+        Sinh ảnh bằng DDPM hoặc DDIM và trả về cả chuỗi num_frames khung hình khử nhiễu.
+
+        Returns:
+            (x_final, frames) với:
+                - x_final: Tensor (num_samples, C, H, W) trên device trong [-1, 1]
+                - frames : Tensor (num_frames, num_samples, C, H, W) trên CPU trong [-1, 1]
+        """
+        if num_frames < 2:
+            raise ValueError("num_frames phải >= 2")
+
+        was_training = self.training
+        try:
+            self.eval()
+            if device is None:
+                device = next(self.parameters()).device
+
+            gen = torch.Generator(device=device).manual_seed(int(seed)) if seed is not None else None
+            x = torch.randn(
+                num_samples,
+                self.in_channels,
+                self.image_size,
+                self.image_size,
+                device=device,
+                generator=gen,
+            )
+
+            mode = sampler.lower()
+            if mode == "ddpm":
+                step_seq = list(range(self.timesteps - 1, -1, -1))
+            elif mode == "ddim":
+                step_seq = self._build_ddim_steps(sample_steps, eta, device)
+            else:
+                raise ValueError(f"sampler không hỗ trợ: '{sampler}'. Chọn 'ddpm' hoặc 'ddim'.")
+
+            capture_indices = set(
+                torch.linspace(0, len(step_seq) - 1, num_frames - 1).round().long().tolist()
+            )
+            capture_indices.add(len(step_seq) - 1)
+
+            frames = [x.clamp(-1.0, 1.0).cpu()]
+            for idx, t_cur in enumerate(step_seq):
+                is_last = idx == len(step_seq) - 1
+                t_prev = None if is_last else step_seq[idx + 1]
+                if mode == "ddpm":
+                    x = self._p_sample_step(x, t_cur, generator=gen)
+                else:
+                    x = self._ddim_step(x, t_cur, t_prev, eta=eta, generator=gen)
+
+                if idx in capture_indices:
+                    frames.append(x.clamp(-1.0, 1.0).cpu())
+
+            if len(frames) > num_frames:
+                sel = torch.linspace(0, len(frames) - 1, num_frames).round().long().tolist()
+                frames = [frames[i] for i in sel]
+
+            return x.clamp(-1.0, 1.0), torch.stack(frames, dim=0)
+        finally:
+            self.train(was_training)
+
+    @torch.no_grad()
+    def inpaint(
+        self,
+        x_known: torch.Tensor,
+        mask: torch.Tensor,
+        sampler: str = "ddim",
+        sample_steps: Optional[int] = 50,
+        eta: float = 1.0,
+        resample_steps: int = 3,
+        seed: Optional[int] = None,
+        return_trajectory: bool = False,
+        num_frames: int = 8,
+    ) -> Union[torch.Tensor, Tuple[torch.Tensor, torch.Tensor]]:
+        """
+        RePaint Inpainting (Lugmayr et al., 2022) không cần train lại (Zero-Training).
+
+        Args:
+            x_known: Ảnh gốc (B, C, H, W) trong miền [-1, 1].
+            mask: Mặt nạ nhị phân (B, 1, H, W) hoặc (1, 1, H, W) trong {0.0, 1.0},
+                  với 1.0 = vùng GIỮ LẠI (known), 0.0 = vùng BỊ CHE cần vẽ bù (hole).
+            sampler: 'ddim' (mặc định) hoặc 'ddpm'.
+            sample_steps: Số bước DDIM (mặc định 50).
+            eta: Tham số ngẫu nhiên DDIM (mặc định 1.0).
+            resample_steps: Số lần lặp RePaint jump-back U >= 1 (mặc định 3).
+            seed: Seed tùy chọn để tái lập kết quả.
+            return_trajectory: Nếu True, trả về thêm tensor khung hình quá trình khử nhiễu.
+            num_frames: Số khung hình trajectory khi return_trajectory=True (>= 2).
+
+        Returns:
+            Ảnh hoàn chỉnh (B, C, H, W) trong [-1, 1], hoặc (ảnh, frames) nếu return_trajectory=True.
+        """
+        if x_known.dim() != 4 or x_known.shape[1:] != (self.in_channels, self.image_size, self.image_size):
+            raise ValueError(
+                f"x_known phải có dạng (B, {self.in_channels}, {self.image_size}, {self.image_size}), "
+                f"nhận {tuple(x_known.shape)}"
+            )
+        if mask.dim() != 4 or mask.shape[1:] != (1, self.image_size, self.image_size):
+            raise ValueError(
+                f"mask phải có dạng (B|1, 1, {self.image_size}, {self.image_size}), nhận {tuple(mask.shape)}"
+            )
+        if mask.shape[0] not in (1, x_known.shape[0]):
+            raise ValueError(
+                f"Batch của mask ({mask.shape[0]}) phải bằng 1 hoặc batch của x_known ({x_known.shape[0]})"
+            )
+        if resample_steps < 1:
+            raise ValueError("resample_steps phải >= 1")
+        if return_trajectory and num_frames < 2:
+            raise ValueError("num_frames phải >= 2")
+
+        mode = sampler.lower()
+        if mode not in ("ddpm", "ddim"):
+            raise ValueError(f"sampler không hỗ trợ: '{sampler}'. Chọn 'ddpm' hoặc 'ddim'.")
+        if eta < 0.0:
+            raise ValueError("eta phải >= 0.0")
+
+        was_training = self.training
+        try:
+            self.eval()
+            device = next(self.parameters()).device
+            x_known = x_known.to(device=device, dtype=torch.float32)
+            mask = mask.to(device=device, dtype=torch.float32).clamp(0.0, 1.0)
+            if mask.shape[0] == 1 and x_known.shape[0] > 1:
+                mask = mask.expand(x_known.shape[0], -1, -1, -1)
+
+            gen = torch.Generator(device=device).manual_seed(int(seed)) if seed is not None else None
+
+            if mode == "ddpm":
+                step_seq = list(range(self.timesteps - 1, -1, -1))
+            else:
+                step_seq = self._build_ddim_steps(sample_steps, eta, device)
+
+            x_t = self._randn_like_with_gen(x_known, gen)
+
+            if return_trajectory:
+                capture_indices = set(
+                    torch.linspace(0, len(step_seq) - 1, num_frames - 1).round().long().tolist()
+                )
+                capture_indices.add(len(step_seq) - 1)
+                frames = [x_t.clamp(-1.0, 1.0).cpu()]
+            else:
+                capture_indices = set()
+                frames = []
+
+            for idx, t_cur in enumerate(step_seq):
+                is_last = idx == len(step_seq) - 1
+                t_prev = -1 if is_last else step_seq[idx + 1]
+                num_u = 1 if is_last else resample_steps
+
+                for u in range(num_u):
+                    # 1. Nhánh Unknown: khử nhiễu 1 bước từ x_t -> x_{t_prev}^{unknown}
+                    if mode == "ddpm":
+                        x_unknown = self._p_sample_step(x_t, t_cur, generator=gen)
+                    else:
+                        x_unknown = self._ddim_step(
+                            x_t,
+                            t_cur,
+                            None if is_last else t_prev,
+                            eta=eta,
+                            generator=gen,
+                        )
+
+                    # 2. Nhánh Known: đưa ảnh gốc về đúng mức nhiễu t_prev
+                    if is_last:
+                        x_known_prev = x_known
+                    else:
+                        ab_prev = self.alphas_cumprod[t_prev]
+                        noise_known = self._randn_like_with_gen(x_known, gen)
+                        x_known_prev = torch.sqrt(ab_prev) * x_known + torch.sqrt(1.0 - ab_prev) * noise_known
+
+                    # 3. Trộn vùng giữ lại (mask=1) và vùng vẽ bù (mask=0)
+                    x_prev = mask * x_known_prev + (1.0 - mask) * x_unknown
+
+                    # 4. Jump-back (Resampling) từ t_prev lên lại t_cur để hòa trộn biên mượt hơn
+                    if u < num_u - 1 and not is_last:
+                        ab_cur = self.alphas_cumprod[t_cur]
+                        ab_prev = self.alphas_cumprod[t_prev]
+                        alpha_ratio = (ab_cur / ab_prev).clamp(min=1e-6, max=1.0)
+                        noise_jump = self._randn_like_with_gen(x_prev, gen)
+                        x_t = torch.sqrt(alpha_ratio) * x_prev + torch.sqrt(1.0 - alpha_ratio) * noise_jump
+                    else:
+                        x_t = x_prev
+
+                if return_trajectory and idx in capture_indices:
+                    frames.append(x_t.clamp(-1.0, 1.0).cpu())
+
+            x_out = x_t.clamp(-1.0, 1.0)
+            if return_trajectory:
+                if len(frames) > num_frames:
+                    sel = torch.linspace(0, len(frames) - 1, num_frames).round().long().tolist()
+                    frames = [frames[i] for i in sel]
+                return x_out, torch.stack(frames, dim=0)
+            return x_out
         finally:
             self.train(was_training)
