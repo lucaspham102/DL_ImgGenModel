@@ -1,19 +1,29 @@
 """
-demo/tab_vae.py - Tab 3 (Stub sạch bàn giao cho Khánh, an toàn đa người dùng).
-
-Khánh chỉ cần bổ sung phần Reconstruction & SLERP / Latent Walk vào file này
-mà không cần sửa app.py hay các file tab khác.
+demo/tab_vae.py - Tab 3: Sinh ảnh, tái tạo ảnh mẫu và nội suy không gian tiềm ẩn cho VAE.
 """
 
 from __future__ import annotations
 
-from typing import Any, Tuple
+from typing import Any, List, Tuple
 
 import gradio as gr
 from PIL import Image
 import torch
 
-from demo.model_loader import ModelLoader, make_grid_pil, sanitize_seed, timed_run
+from demo.model_loader import ModelLoader, make_grid_pil, sanitize_seed, tensor_to_pil, timed_run
+
+
+def _is_blank_or_invalid_seed(seed: Any) -> bool:
+    """Kiểm tra seed có bị bỏ trống hoặc không thể chuyển sang số nguyên."""
+    if seed is None:
+        return True
+    if isinstance(seed, str) and not seed.strip():
+        return True
+    try:
+        float(seed)
+        return False
+    except (TypeError, ValueError, OverflowError):
+        return True
 
 
 @torch.inference_mode()
@@ -24,6 +34,8 @@ def run_vae_basic(
 ) -> Tuple[Image.Image, str]:
     """Sinh mẫu cơ bản từ checkpoint VAE đã chốt bằng Generator cục bộ."""
     num_images = max(1, min(int(num_images), 8))
+    if _is_blank_or_invalid_seed(seed):
+        gr.Warning("Ô Seed đang trống hoặc không hợp lệ — đang dùng seed mặc định 42.")
     seed_int = sanitize_seed(seed)
     nrow = 2 if num_images <= 4 else 4
     vae = loader.get_vae()
@@ -49,8 +61,50 @@ def run_vae_basic(
     return make_grid_pil(imgs, nrow=nrow, padding=3, scale_factor=3, pad_value=0.98), info_md
 
 
+@torch.inference_mode()
+def run_vae_reconstruct(
+    sample_index: int,
+    loader: ModelLoader,
+) -> List[Tuple[Image.Image, str]]:
+    """Tái tạo một ảnh mẫu CelebA Test qua Encoder -> Decoder và ghép cạnh ảnh gốc."""
+    samples = loader.get_celeba_test_samples()
+    if not samples:
+        raise gr.Error("Không có ảnh mẫu CelebA Test để tái tạo.")
+    idx = max(0, min(int(sample_index), len(samples) - 1))
+    sample = samples[idx]
+    x = sample["tensor"].unsqueeze(0).to(loader.device)
+    recon = loader.get_vae().reconstruct(x)
+    return [(sample["pil_320"], "Ảnh gốc"), (tensor_to_pil(recon, upscale=320), "Ảnh tái tạo")]
+
+
+@torch.inference_mode()
+def run_latent_walk(seed_a: Any, seed_b: Any, loader: ModelLoader) -> Image.Image:
+    """Nội suy tuyến tính 7 bước giữa hai vector tiềm ẩn tạo từ Seed A và Seed B."""
+    if _is_blank_or_invalid_seed(seed_a) or _is_blank_or_invalid_seed(seed_b):
+        gr.Warning("Seed A hoặc Seed B đang trống/không hợp lệ — đang dùng mặc định (42 / 123).")
+    seed_a_int = sanitize_seed(seed_a, 42)
+    seed_b_int = sanitize_seed(seed_b, 123)
+    if seed_a_int == seed_b_int:
+        gr.Warning("Seed A và Seed B đang giống nhau nên dải 7 ảnh sẽ giống nhau.")
+
+    vae = loader.get_vae()
+    was_training = vae.training
+    try:
+        vae.eval()
+        endpoints = []
+        for s_int in (seed_a_int, seed_b_int):
+            gen = torch.Generator(device=loader.device).manual_seed(s_int)
+            endpoints.append(torch.randn(1, vae.latent_dim, generator=gen, device=loader.device))
+        alpha = torch.linspace(0, 1, steps=7, device=loader.device).unsqueeze(1)
+        latents = torch.lerp(endpoints[0], endpoints[1], alpha)
+        imgs = vae.decode(latents)
+    finally:
+        vae.train(was_training)
+    return make_grid_pil(imgs, nrow=7, padding=3, scale_factor=3, pad_value=0.98)
+
+
 def build_vae_tab(loader: ModelLoader) -> None:
-    """Dựng khung Tab VAE và đánh dấu chỗ cắm phần bonus cho Khánh."""
+    """Dựng Tab VAE gồm sinh mẫu cơ bản, tái tạo ảnh và nội suy 7 ảnh."""
     with gr.Row(equal_height=False, elem_classes=["control-bar"]):
         num_images = gr.Radio(choices=[4, 8], value=4, label="Số ảnh", show_label=True, container=True, scale=2)
         seed = gr.Number(value=42, precision=0, label="Seed", show_label=True, container=True, scale=2)
@@ -76,11 +130,82 @@ def build_vae_tab(loader: ModelLoader) -> None:
         concurrency_limit=1,
     )
 
-    # TODO (Khánh): Cắm thêm 2 tính năng bonus ngay bên dưới đây trong build_vae_tab()
-    # (Nhớ bọc handler mới bằng @torch.inference_mode() và dùng torch.Generator cục bộ):
-    # 1. Image Reconstruction:
-    #    - Dùng `loader.get_celeba_test_samples()` hoặc ảnh upload (qua `preprocess_uploaded_image`).
-    #    - Gọi `recon = loader.get_vae().reconstruct(x)` rồi hiển thị Ảnh gốc | Ảnh tái tạo cạnh nhau.
-    # 2. Latent Walk / SLERP Interpolation:
-    #    - Lấy `mu1, _ = vae.encode(x1)` và `mu2, _ = vae.encode(x2)` (hoặc 2 vector ngẫu nhiên z1, z2),
-    #      nội suy tuyến tính / SLERP rồi giải mã bằng `vae.decode(z_interp)` và render bằng `make_grid_pil`.
+    samples = loader.get_celeba_test_samples()
+    try:
+        init_comparison = run_vae_reconstruct(0, loader) if samples else None
+    except FileNotFoundError:
+        init_comparison = None
+
+    with gr.Column(elem_classes=["mono-card"]):
+        gr.HTML('<div class="card-title">Tái tạo ảnh</div>')
+        gr.HTML('<div class="card-sub">Chọn một khuôn mặt mẫu bên dưới để so sánh ảnh gốc với ảnh tái tạo.</div>')
+        portraits = gr.Gallery(
+            value=[(s["pil_256"], s["label"]) for s in samples],
+            columns=8,
+            height="auto",
+            allow_preview=False,
+            object_fit="cover",
+            show_label=False,
+            buttons=[],
+            container=False,
+            interactive=False,
+            type="pil",
+            elem_classes=["sample-strip"],
+        )
+        comparison = gr.Gallery(
+            value=init_comparison,
+            columns=2,
+            height="auto",
+            object_fit="cover",
+            allow_preview=False,
+            show_label=False,
+            buttons=[],
+            container=False,
+            interactive=False,
+            type="pil",
+            elem_classes=["result-gallery"],
+        )
+        gr.HTML(
+            '<div class="card-sub">'
+            "Ảnh tái tạo có thể mờ nhẹ do VAE tối ưu sai số tái tạo trung bình và nén thông tin qua nút cổ chai tiềm ẩn nên làm trơn các chi tiết nhỏ."
+            "</div>"
+        )
+
+    @torch.inference_mode()
+    def reconstruct_selected(evt: gr.SelectData):
+        if evt is None or not isinstance(evt.index, int) or not (0 <= evt.index < len(samples)):
+            gr.Warning("Hãy chọn một khuôn mặt trong dải ảnh mẫu.")
+            return gr.skip()
+        return run_vae_reconstruct(evt.index, loader)
+
+    portraits.select(
+        fn=reconstruct_selected,
+        inputs=[],
+        outputs=comparison,
+        concurrency_id="gpu_queue",
+        concurrency_limit=1,
+    )
+
+    with gr.Column(elem_classes=["mono-card"]):
+        gr.HTML('<div class="card-title">Nội suy giữa hai khuôn mặt</div>')
+        with gr.Row(equal_height=False, elem_classes=["control-bar"]):
+            seed_a = gr.Number(value=42, precision=0, label="Seed A", show_label=True, container=True, scale=2)
+            seed_b = gr.Number(value=123, precision=0, label="Seed B", show_label=True, container=True, scale=2)
+            walk_btn = gr.Button("Tạo dải 7 ảnh", variant="primary", scale=2, min_width=120)
+        walk_grid = gr.Image(
+            type="pil",
+            show_label=False,
+            buttons=[],
+            container=False,
+            interactive=False,
+            elem_classes=["clean-img"],
+        )
+        gr.HTML('<div class="card-sub">Từ trái sang phải (α = 0 → 1), khuôn mặt chuyển dần từ Seed A sang Seed B.</div>')
+
+    walk_btn.click(
+        fn=lambda a, b: run_latent_walk(a, b, loader),
+        inputs=[seed_a, seed_b],
+        outputs=walk_grid,
+        concurrency_id="gpu_queue",
+        concurrency_limit=1,
+    )
