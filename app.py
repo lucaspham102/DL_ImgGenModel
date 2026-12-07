@@ -187,12 +187,55 @@ button.primary:hover {
     white-space: nowrap !important;
     box-sizing: border-box !important;
 }
+.control-bar .block:has(.slider_input_container),
+.control-bar .form:has(.slider_input_container),
+.control-bar .wrap:has(.slider_input_container),
+.slider_input_container {
+    overflow: visible !important;
+    height: auto !important;
+    min-height: 0 !important;
+}
+.slider_input_container {
+    display: flex !important;
+    align-items: center !important;
+    gap: 6px !important;
+    width: 100% !important;
+    box-sizing: border-box !important;
+}
+.slider_input_container input[type="range"] {
+    min-width: 0 !important;
+    flex: 1 1 0 !important;
+    width: auto !important;
+}
+.slider_input_container .min_value,
+.slider_input_container .max_value {
+    display: inline !important;
+    flex: 0 0 auto !important;
+    font-size: 11.5px !important;
+    line-height: 1.2 !important;
+    white-space: nowrap !important;
+}
+.head {
+    align-items: center !important;
+    gap: 6px !important;
+    margin-bottom: 6px !important;
+    flex-wrap: nowrap !important;
+}
+.head > label {
+    white-space: nowrap !important;
+}
+.head .tab-like-container {
+    height: 28px !important;
+    min-height: 28px !important;
+    margin-bottom: 0 !important;
+    flex: 0 0 auto !important;
+}
 .head input[type="number"],
 .head button,
 .range_slider input[type="number"] {
-    min-height: 28px !important;
-    height: auto !important;
-    line-height: 1.25 !important;
+    min-height: 26px !important;
+    height: 26px !important;
+    line-height: 1.2 !important;
     padding: 2px 6px !important;
     box-sizing: border-box !important;
 }
@@ -434,6 +477,15 @@ button.secondary:hover,
         min-width: 110px !important;
         max-width: 100% !important;
     }
+    .control-bar > div:has(.slider_input_container),
+    .control-bar .block:has(.slider_input_container),
+    .control-bar .form:has(.slider_input_container) {
+        flex: 1 1 100% !important;
+        width: 100% !important;
+        min-width: 0 !important;
+        margin-bottom: 6px !important;
+        overflow: visible !important;
+    }
     .control-bar > button,
     .control-bar button.primary,
     .control-bar button.secondary,
@@ -482,6 +534,14 @@ APP_HEAD_CSS = """
     .gradio-container {
         padding: 8px 10px 24px !important;
         overflow-x: hidden !important;
+    }
+    .control-bar .block:has(.slider_input_container),
+    .control-bar .form:has(.slider_input_container),
+    .control-bar .wrap:has(.slider_input_container),
+    .slider_input_container {
+        overflow: visible !important;
+        height: auto !important;
+        min-height: 0 !important;
     }
 }
 </style>

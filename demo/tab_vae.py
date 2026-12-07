@@ -184,6 +184,7 @@ def build_vae_tab(loader: ModelLoader) -> None:
         outputs=comparison,
         concurrency_id="gpu_queue",
         concurrency_limit=1,
+        trigger_mode="always_last",
     )
 
     with gr.Column(elem_classes=["mono-card"]):
