@@ -175,7 +175,7 @@ def build_compare_tab(loader: ModelLoader, preload: bool = True) -> None:
         )
         run_btn = gr.Button("Sinh ảnh", variant="primary", scale=2, min_width=108)
 
-    with gr.Row():
+    with gr.Row(elem_classes=["comparison-grid"]):
         with gr.Column(min_width=230, elem_classes=["mono-card"]):
             gr.HTML(_card_title_html("Ảnh thật"))
             real_img = gr.Image(
