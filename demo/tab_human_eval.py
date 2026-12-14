@@ -35,7 +35,10 @@ from demo.model_loader import PROJECT_ROOT, ModelLoader, get_model_loader, tenso
 
 PACK_DIR = PROJECT_ROOT / "outputs" / "human_eval_pack"
 MANIFEST_PATH = PACK_DIR / "manifest.json"
-VOTES_CSV_PATH = PROJECT_ROOT / "outputs" / "logs" / "human_eval_votes.csv"
+VOTES_CSV_PATH = Path(
+    os.environ.get("HUMAN_EVAL_VOTES_CSV")
+    or (PROJECT_ROOT / "outputs" / "logs" / "human_eval_votes.csv")
+)
 SOURCE_ORDER = ["Real", "VAE", "DCGAN", "DDPM"]
 _CSV_LOCK = threading.Lock()
 _PACK_CACHE: Optional[Tuple[List[Dict[str, Any]], Dict[str, Image.Image]]] = None

@@ -79,7 +79,7 @@ def run_compare(
     loader: ModelLoader,
 ) -> Tuple[Image.Image, Image.Image, Image.Image, Image.Image, str, str, str, str, str]:
     """Sinh ảnh song song từ VAE, DCGAN, SmallDDPM (DDIM-100) kèm ảnh thật CelebA Test đối chứng."""
-    num_images = 8 if int(num_images) > 4 else 4
+    num_images = 8 if (4 if num_images is None else int(float(num_images))) > 4 else 4
     seed = sanitize_seed(seed)
     nrow = 2 if num_images == 4 else 4
 

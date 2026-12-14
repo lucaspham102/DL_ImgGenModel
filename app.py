@@ -10,7 +10,13 @@ Chạy ứng dụng:
 from __future__ import annotations
 
 import argparse
+import functools
+import os
+import shutil
+import uuid
 import gradio as gr
+import gradio.route_utils as _gr_route_utils
+import gradio.routes as _gr_routes
 
 from demo.model_loader import ModelLoader, get_model_loader
 from demo.tab_compare import build_compare_tab
@@ -257,6 +263,10 @@ button.primary, button.secondary {
     max-width: 100% !important;
     overflow: hidden !important;
 }
+.upload-portrait-btn {
+    width: 100% !important;
+    margin-bottom: 10px !important;
+}
 .sample-strip .caption-label {
     display: none !important;
 }
@@ -400,8 +410,80 @@ def _build_header_html(loader: ModelLoader | None = None) -> str:
     )
 
 
+_UPLOAD_PATCH_INSTALLED = False
+
+
+def _atomic_place_upload_file(src: str, dest: str) -> None:
+    """Đặt file upload vào cache an toàn trên Windows, tuyệt đối không ghi đè làm rỗng file đã tồn tại."""
+    if os.path.isfile(dest) and os.path.getsize(dest) > 0:
+        try:
+            os.unlink(src)
+        except OSError:
+            pass
+        return
+
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    try:
+        os.replace(src, dest)
+        return
+    except OSError:
+        if os.path.isfile(dest) and os.path.getsize(dest) > 0:
+            try:
+                os.unlink(src)
+            except OSError:
+                pass
+            return
+
+    tmp_dest = f"{dest}.{uuid.uuid4().hex}.tmp"
+    try:
+        shutil.copy2(src, tmp_dest)
+        os.replace(tmp_dest, dest)
+    finally:
+        if os.path.exists(tmp_dest):
+            try:
+                os.unlink(tmp_dest)
+            except OSError:
+                pass
+        if os.path.exists(src):
+            try:
+                os.unlink(src)
+            except OSError:
+                pass
+
+
+def install_gradio_windows_upload_patch() -> None:
+    """
+    Vá lỗi race-condition khi /gradio_api/upload trên Windows gặp trùng SHA256:
+    Gradio 6.33 dùng force_move=False rồi chạy shutil.move trong BackgroundTasks,
+    gây shutil.copy2 mở file đích chế độ 'wb' (truncate 0 byte) đúng lúc ImageEditor.preprocess đọc ảnh.
+    """
+    global _UPLOAD_PATCH_INSTALLED
+    if _UPLOAD_PATCH_INSTALLED:
+        return
+
+    orig_upload_fn = _gr_route_utils.upload_fn
+
+    @functools.wraps(orig_upload_fn)
+    async def _safe_upload_fn(*args, **kwargs):
+        output_files, files_to_copy, locations = await orig_upload_fn(*args, **kwargs)
+        for src, dest in zip(files_to_copy, locations, strict=False):
+            _atomic_place_upload_file(src, dest)
+        return output_files, [], []
+
+    def _safe_move_uploaded_files_to_cache(files: list[str], destinations: list[str]) -> None:
+        for src, dest in zip(files, destinations, strict=False):
+            _atomic_place_upload_file(src, dest)
+
+    _gr_route_utils.upload_fn = _safe_upload_fn
+    _gr_routes.upload_fn = _safe_upload_fn
+    _gr_route_utils.move_uploaded_files_to_cache = _safe_move_uploaded_files_to_cache
+    _gr_routes.move_uploaded_files_to_cache = _safe_move_uploaded_files_to_cache
+    _UPLOAD_PATCH_INSTALLED = True
+
+
 def build_app(loader: ModelLoader | None = None, preload_defaults: bool = True) -> gr.Blocks:
     """Khởi tạo giao diện Gradio 5 tab theo kiến trúc module với hàng đợi bảo vệ VRAM."""
+    install_gradio_windows_upload_patch()
     loader = loader or get_model_loader()
 
     with gr.Blocks(title="CelebA Face Generation") as demo:
@@ -430,6 +512,7 @@ def main() -> None:
     parser.add_argument("--share", action="store_true", help="Tạo link public Gradio share")
     args = parser.parse_args()
 
+    install_gradio_windows_upload_patch()
     demo = build_app(preload_defaults=True)
     demo.launch(
         server_name=args.host,

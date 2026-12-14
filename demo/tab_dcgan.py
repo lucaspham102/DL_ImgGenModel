@@ -104,7 +104,7 @@ def run_dcgan_basic(
     loader: ModelLoader,
 ) -> Tuple[Image.Image, str]:
     """Sinh mẫu cơ bản từ checkpoint DCGAN (epoch 25) bằng Generator cục bộ."""
-    num_images = max(1, min(int(num_images), 8))
+    num_images = max(1, min(4 if num_images is None else int(float(num_images)), 8))
     seed_int = sanitize_seed(seed)
     nrow = 2 if num_images <= 4 else 4
     dcgan = loader.get_dcgan()
@@ -133,7 +133,7 @@ def run_dcgan_basic(
 @torch.inference_mode()
 def run_truncation(psi: float, seed: Any, loader: ModelLoader) -> Tuple[Image.Image, str]:
     dcgan = loader.get_dcgan()
-    psi = float(min(max(float(psi), PSI_MIN), 1.5))
+    psi = float(min(max(0.8 if psi is None else float(psi), PSI_MIN), 1.5))
     z = truncate_z(sample_z(MAX_IMAGES, dcgan.nz, seed, loader.device), psi)
     info = (f"ψ = {psi:.1f} · ‖z‖ trung bình {z.norm(dim=1).mean().item():.1f} "
             f"(khi train ‖z‖ ≈ {dcgan.nz ** 0.5:.0f}) · seed {sanitize_seed(seed)}")
@@ -147,7 +147,7 @@ def run_walk(seed_a: Any, seed_b: Any, steps: int, method: str,
     seed_a, seed_b = sanitize_seed(seed_a), sanitize_seed(seed_b)
     if seed_a == seed_b:
         gr.Warning("Seed A và Seed B đang trùng nhau, hãy đổi một seed để thấy nội suy.")
-    steps = max(2, min(int(steps), MAX_IMAGES))
+    steps = max(2, min(8 if steps is None else int(float(steps)), MAX_IMAGES))
     z1 = sample_z(1, dcgan.nz, seed_a, loader.device)[0]
     z2 = sample_z(1, dcgan.nz, seed_b, loader.device)[0]
     zs = interpolate_z(z1, z2, steps, method)
@@ -159,7 +159,7 @@ def run_walk(seed_a: Any, seed_b: Any, steps: int, method: str,
 
 @torch.inference_mode()
 def run_progression(seed: Any, n_faces: int, loader: ModelLoader) -> Tuple[Image.Image, str]:
-    n_faces = max(1, min(int(n_faces), MAX_IMAGES // len(EPOCH_CKPTS)))
+    n_faces = max(1, min(2 if n_faces is None else int(float(n_faces)), MAX_IMAGES // len(EPOCH_CKPTS)))
     models = {}
     for epoch, path in EPOCH_CKPTS.items():
         try:
