@@ -11,14 +11,19 @@ import itertools
 import random
 from typing import Any, Dict, List, Optional, Tuple
 
+try:
+    import cv2
+except ImportError:  # pragma: no cover
+    cv2 = None
 import gradio as gr
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageOps
 import torch
 
 from demo.model_loader import (
     ModelLoader,
     make_grid_pil,
+    prepare_portrait_preview,
     preprocess_uploaded_image,
     sanitize_seed,
     tensor_to_pil,
@@ -235,6 +240,62 @@ def _images_match_64(img_a: Optional[Image.Image], img_b: Optional[Image.Image],
         dtype=np.int16,
     )
     return float(np.abs(a_64 - b_64).mean()) < max_mad
+
+
+def align_face_for_celeba(img: Image.Image, out_size: int = 320) -> Tuple[Image.Image, bool, str]:
+    """
+    Căn chỉnh ảnh người dùng tải lên tương đương CelebA (CenterCrop 148 -> 64x64):
+    - Xoay đúng chiều EXIF, thu gọn sớm ảnh > 1024px, phẳng hóa alpha trên nền trắng.
+    - Phát hiện khuôn mặt bằng OpenCV Haar Cascade (haarcascade_frontalface_default.xml).
+    - Nếu phát hiện mặt: crop khung vuông tỷ lệ 1.65× hộp mặt (tâm lệch nhẹ lên trán) -> resize.
+    - Nếu không phát hiện được mặt: fallback về CenterCrop vuông và báo trạng thái rõ ràng.
+    """
+    transposed = ImageOps.exif_transpose(img)
+    work = (transposed if transposed is not None else img).copy()
+    if max(work.size) > 1024:
+        work.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
+    rgb = _flatten_rgba_to_rgb(work)
+
+    if cv2 is not None:
+        cascade_path = cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
+        detector = cv2.CascadeClassifier(cascade_path)
+        if not detector.empty():
+            arr_rgb = np.asarray(rgb, dtype=np.uint8)
+            gray = cv2.cvtColor(arr_rgb, cv2.COLOR_RGB2GRAY)
+            gray = cv2.equalizeHist(gray)
+            faces = detector.detectMultiScale(
+                gray,
+                scaleFactor=1.1,
+                minNeighbors=5,
+                minSize=(30, 30),
+            )
+            if len(faces) > 0:
+                fx, fy, fw, fh = max(faces, key=lambda b: int(b[2]) * int(b[3]))
+                img_w, img_h = rgb.size
+                crop_side = max(32, min(min(img_w, img_h), int(round(max(fw, fh) * 1.65))))
+                cx = fx + 0.50 * fw
+                cy = fy + 0.44 * fh
+                left = max(0, min(img_w - crop_side, int(round(cx - crop_side / 2.0))))
+                top = max(0, min(img_h - crop_side, int(round(cy - crop_side / 2.0))))
+                aligned = rgb.crop((left, top, left + crop_side, top + crop_side)).resize(
+                    (out_size, out_size), Image.Resampling.LANCZOS
+                )
+                return (
+                    aligned,
+                    True,
+                    '<div class="card-sub status-ok">'
+                    "✓ Đã phát hiện khuôn mặt &amp; căn chỉnh tỷ lệ CelebA (64×64). Hãy tô vùng che hoặc chọn Preset."
+                    "</div>",
+                )
+
+    fallback = prepare_portrait_preview(rgb, size=out_size, max_input_side=1024)
+    return (
+        fallback,
+        False,
+        '<div class="card-sub status-warn">'
+        "⚠ Không phát hiện rõ khuôn mặt — đã tự động CenterCrop vuông (64×64). Hãy tô vùng che hoặc chọn Preset."
+        "</div>",
+    )
 
 
 def extract_image_and_mask_from_editor(
@@ -670,7 +731,7 @@ def build_ddpm_tab(loader: ModelLoader, preload: bool = True) -> None:
                         buttons=[],
                         container=False,
                         height=340,
-                        sources=(),
+                        sources=("upload",),
                         transforms=(),
                         layers=gr.LayerOptions(allow_additional_layers=False),
                         brush=gr.Brush(
@@ -681,6 +742,9 @@ def build_ddpm_tab(loader: ModelLoader, preload: bool = True) -> None:
                         ),
                         eraser=gr.Eraser(default_size=26),
                         elem_classes=["re-editor"],
+                    )
+                    upload_status_html = gr.HTML(
+                        value='<div class="card-sub">Chọn 1 trong 8 ảnh CelebA Test ở trên hoặc tải ảnh chân dung của bạn lên khung vẽ.</div>'
                     )
 
                     with gr.Row(elem_classes=["preset-row"]):
@@ -745,16 +809,50 @@ def build_ddpm_tab(loader: ModelLoader, preload: bool = True) -> None:
                         elem_classes=["result-gallery"],
                     )
 
-            def _on_sample_strip_select(evt: gr.SelectData) -> Tuple[Dict[str, Any], Image.Image, None, Image.Image]:
+            def _on_sample_strip_select(evt: gr.SelectData) -> Tuple[Dict[str, Any], Image.Image, None, Image.Image, str]:
                 idx = int(evt.index) if evt is not None and evt.index is not None else 0
                 idx = max(0, min(idx, len(samples) - 1))
                 chosen_320 = samples[idx]["pil_320"]
                 disp_dict = make_editor_display_with_preset(chosen_320, None)
-                return disp_dict, chosen_320, None, disp_dict["background"]
+                msg = '<div class="card-sub">✓ Đã nạp ảnh mẫu CelebA Test chuẩn 64×64. Hãy tô vùng che hoặc chọn Preset.</div>'
+                return disp_dict, chosen_320, None, disp_dict["background"], msg
+
+            def _on_editor_upload(
+                editor_value: Optional[Dict[str, Any] | Image.Image],
+                expected_bg: Optional[Image.Image],
+            ):
+                if editor_value is None:
+                    return gr.skip(), gr.skip(), gr.skip(), gr.skip(), gr.skip()
+                bg = _extract_bg_from_editor(editor_value, default_bg_320)
+                if _images_match_64(bg, expected_bg):
+                    return gr.skip(), gr.skip(), gr.skip(), gr.skip(), gr.skip()
+                aligned_320, _, status_html = align_face_for_celeba(bg, out_size=320)
+                disp_dict = make_editor_display_with_preset(aligned_320, None)
+                return disp_dict, aligned_320, None, disp_dict["background"], status_html
 
             sample_strip.select(
                 fn=_on_sample_strip_select,
-                outputs=[inpaint_editor, clean_bg_state, preset_mask_state, expected_editor_bg_state],
+                outputs=[
+                    inpaint_editor,
+                    clean_bg_state,
+                    preset_mask_state,
+                    expected_editor_bg_state,
+                    upload_status_html,
+                ],
+                queue=False,
+                show_progress="hidden",
+            )
+
+            inpaint_editor.upload(
+                fn=_on_editor_upload,
+                inputs=[inpaint_editor, expected_editor_bg_state],
+                outputs=[
+                    inpaint_editor,
+                    clean_bg_state,
+                    preset_mask_state,
+                    expected_editor_bg_state,
+                    upload_status_html,
+                ],
                 queue=False,
                 show_progress="hidden",
             )

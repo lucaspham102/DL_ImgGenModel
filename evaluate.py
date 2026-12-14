@@ -11,6 +11,7 @@ import torch
 
 from data.dataloader import get_dataloaders
 from utils.evaluation import evaluate_model
+from utils.logger import set_seed
 
 
 def parse_args():
@@ -20,6 +21,7 @@ def parse_args():
     parser.add_argument("--ckpt", type=str, default=None, help="Đường dẫn tới file checkpoint (.pt/.pth)")
     parser.add_argument("--num-samples", type=int, default=256, help="Số lượng ảnh dùng để đánh giá")
     parser.add_argument("--batch-size", type=int, default=64)
+    parser.add_argument("--seed", type=int, default=42, help="Seed cố định cho bước sinh ảnh và đo diversity")
     parser.add_argument("--no-fid", action="store_true", help="Bỏ qua tính FID khi chỉ muốn test nhanh tốc độ")
     parser.add_argument("--no-lpips", action="store_true", help="Bỏ qua tính LPIPS")
     parser.add_argument("--sampler", type=str, default="ddpm", choices=["ddpm", "ddim"],
@@ -36,8 +38,9 @@ def parse_args():
 
 def main():
     args = parse_args()
+    set_seed(args.seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    print(f"[*] Thiết bị đánh giá: {device}")
+    print(f"[*] Thiết bị đánh giá: {device} | Seed: {args.seed}")
 
     if not args.test_dummy and not args.ckpt:
         print("[!] Cảnh báo: Chưa truyền --ckpt, mô hình sẽ chạy đánh giá với trọng số khởi tạo ngẫu nhiên.")
