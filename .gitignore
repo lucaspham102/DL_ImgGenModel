@@ -29,6 +29,10 @@ outputs/*
 !outputs/.gitkeep
 !outputs/human_eval_pack/
 !outputs/human_eval_pack/**
+!outputs/eval_human_summary.json
+!outputs/logs/
+outputs/logs/*
+!outputs/logs/human_eval_votes.csv
 
 
 # Virtual environments

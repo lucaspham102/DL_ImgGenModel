@@ -1,0 +1,68 @@
+{
+  "total_votes": 240,
+  "unique_raters": 8,
+  "pairwise_guessed_real_agreement_pct": 81.1,
+  "pairwise_mos_within_1_pct": 70.6,
+  "groups": {
+    "Real": {
+      "n": 60,
+      "guessed_real_count": 47,
+      "fooling_rate_pct": 78.3,
+      "mos_mean": 4.32,
+      "mos_std": 1.02,
+      "mos_ci95": 0.26,
+      "mos_distribution": {
+        "1": 1,
+        "2": 2,
+        "3": 12,
+        "4": 7,
+        "5": 38
+      }
+    },
+    "VAE": {
+      "n": 60,
+      "guessed_real_count": 4,
+      "fooling_rate_pct": 6.7,
+      "mos_mean": 2.72,
+      "mos_std": 1.01,
+      "mos_ci95": 0.26,
+      "mos_distribution": {
+        "1": 6,
+        "2": 19,
+        "3": 25,
+        "4": 6,
+        "5": 4
+      }
+    },
+    "DCGAN": {
+      "n": 60,
+      "guessed_real_count": 0,
+      "fooling_rate_pct": 0.0,
+      "mos_mean": 1.95,
+      "mos_std": 1.16,
+      "mos_ci95": 0.3,
+      "mos_distribution": {
+        "1": 29,
+        "2": 14,
+        "3": 11,
+        "4": 3,
+        "5": 3
+      }
+    },
+    "DDPM": {
+      "n": 60,
+      "guessed_real_count": 20,
+      "fooling_rate_pct": 33.3,
+      "mos_mean": 2.78,
+      "mos_std": 1.38,
+      "mos_ci95": 0.36,
+      "mos_distribution": {
+        "1": 13,
+        "2": 13,
+        "3": 20,
+        "4": 2,
+        "5": 12
+      }
+    }
+  }
+}
