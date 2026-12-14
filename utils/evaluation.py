@@ -7,6 +7,7 @@ Tiêu chí:
 3. Diversit( LPIPS, Pairwise L2, Pixel Std): Độ đa dạng, phát hiện Mode collapse
 """
 
+import math
 import time
 from typing import Callable, Dict, Optional
 import torch
@@ -82,19 +83,40 @@ def measure_generation_speed(
     if device.type == "cuda":
         torch.cuda.synchronize()
 
-    start_time = time.perf_counter()
-    generated = 0
-    while generated < num_samples:
-        cur_bs = min(batch_size, num_samples -generated)
-        _ = sample_fn(cur_bs, device)
-        generated += cur_bs
-
+    # Đo 1 batch đầu tiên để kiểm tra tốc độ: nếu < 0.2s thì lặp tối thiểu 10 batch tránh nhiễu đồng hồ
+    first_bs = min(batch_size, num_samples)
+    t_probe0 = time.perf_counter()
+    _ = sample_fn(first_bs, device)
     if device.type == "cuda":
         torch.cuda.synchronize()
+    first_batch_sec = time.perf_counter() - t_probe0
 
-    total_sec = time.perf_counter() - start_time
-    ms_per_img = (total_sec * 1000.0) / num_samples
-    img_per_sec = num_samples / total_sec if total_sec > 0 else 0.0
+    if first_batch_sec < 0.2:
+        target_batches = max(math.ceil(num_samples / max(1, batch_size)), 10)
+        if device.type == "cuda":
+            torch.cuda.synchronize()
+        start_time = time.perf_counter()
+        measured_samples = 0
+        for _ in range(target_batches):
+            _ = sample_fn(first_bs, device)
+            measured_samples += first_bs
+        if device.type == "cuda":
+            torch.cuda.synchronize()
+        total_sec = time.perf_counter() - start_time
+    else:
+        start_time = time.perf_counter()
+        generated = first_bs
+        while generated < num_samples:
+            cur_bs = min(batch_size, num_samples - generated)
+            _ = sample_fn(cur_bs, device)
+            generated += cur_bs
+        if device.type == "cuda":
+            torch.cuda.synchronize()
+        total_sec = first_batch_sec + (time.perf_counter() - start_time)
+        measured_samples = generated
+
+    ms_per_img = (total_sec * 1000.0) / measured_samples
+    img_per_sec = measured_samples / total_sec if total_sec > 0 else 0.0
 
     return {
         "total_time_sec": round(total_sec, 4),
