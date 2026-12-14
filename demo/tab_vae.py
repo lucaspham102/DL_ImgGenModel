@@ -11,6 +11,7 @@ from PIL import Image
 import torch
 
 from demo.model_loader import ModelLoader, make_grid_pil, sanitize_seed, tensor_to_pil, timed_run
+from models.vae.attribute_editor import WEIGHTS, edit, load_directions
 
 
 def _is_blank_or_invalid_seed(seed: Any) -> bool:
@@ -143,13 +144,24 @@ def build_vae_tab(loader: ModelLoader) -> None:
     )
 
     samples = loader.get_celeba_test_samples()
+    directions = load_directions() if WEIGHTS.exists() and samples else None
+
+    def compare(index, smile, glasses, blond):
+        if directions is None:
+            return run_vae_reconstruct(index, loader)
+        sample = samples[index]
+        recon, edited = edit(loader.get_vae(), sample["tensor"].to(loader.device),
+                             directions, [[0, 0, 0], [smile, glasses, blond]])
+        return [(sample["pil_320"], "Ảnh gốc"), (tensor_to_pil(recon, 320), "Tái tạo"),
+                (tensor_to_pil(edited, 320), "Đã chỉnh sửa")]
+
     try:
-        init_comparison = run_vae_reconstruct(0, loader) if samples else None
+        init_comparison = compare(0, 0, 0, 0) if samples else None
     except FileNotFoundError:
         init_comparison = None
 
     with gr.Column(elem_classes=["mono-card"]):
-        gr.HTML('<div class="card-title">Tái tạo ảnh</div>')
+        gr.HTML('<div class="card-title">Tái tạo và chỉnh sửa khuôn mặt</div>' if directions is not None else '<div class="card-title">Tái tạo ảnh</div>')
         gr.HTML('<div class="card-sub">Chọn một khuôn mặt mẫu bên dưới để so sánh ảnh gốc với ảnh tái tạo.</div>')
         portraits = gr.Gallery(
             value=[(s["pil_256"], s["label"]) for s in samples],
@@ -164,9 +176,19 @@ def build_vae_tab(loader: ModelLoader) -> None:
             type="pil",
             elem_classes=["sample-strip"],
         )
+        selected = gr.State(0)
+        sliders = []
+        if directions is not None:
+            with gr.Row():
+                sliders = [gr.Slider(-2, 2, value=0, step=0.1, label=name)
+                           for name in ("Nụ cười", "Kính mắt", "Tóc vàng")]
+            reset = gr.Button("Đặt lại thuộc tính")
+            gr.Markdown("Thả thanh trượt để cập nhật. Mốc 0 là ảnh tái tạo. Các thuộc tính có thể thay đổi cùng nhau.")
+        elif samples:
+            gr.Markdown("Chạy `python scripts/vae_attributes.py` rồi mở lại demo để bật chỉnh sửa.")
         comparison = gr.Gallery(
             value=init_comparison,
-            columns=2,
+            columns=3 if directions is not None else 2,
             height="auto",
             object_fit="cover",
             allow_preview=False,
@@ -183,21 +205,27 @@ def build_vae_tab(loader: ModelLoader) -> None:
             "</div>"
         )
 
-    @torch.inference_mode()
-    def reconstruct_selected(evt: gr.SelectData):
+    def reconstruct_selected(evt: gr.SelectData, *values):
         if evt is None or not isinstance(evt.index, int) or not (0 <= evt.index < len(samples)):
             gr.Warning("Hãy chọn một khuôn mặt trong dải ảnh mẫu.")
-            return gr.skip()
-        return run_vae_reconstruct(evt.index, loader)
+            return gr.skip(), gr.skip()
+        return evt.index, compare(evt.index, *(values or (0, 0, 0)))
 
     portraits.select(
         fn=reconstruct_selected,
-        inputs=[],
-        outputs=comparison,
+        inputs=sliders,
+        outputs=[selected, comparison],
         concurrency_id="gpu_queue",
         concurrency_limit=1,
         trigger_mode="always_last",
     )
+
+    if sliders:
+        for slider in sliders:
+            slider.release(compare, [selected, *sliders], comparison,
+                           concurrency_id="gpu_queue", concurrency_limit=1, trigger_mode="always_last")
+        reset.click(lambda i: (0, 0, 0, compare(i, 0, 0, 0)), selected, [*sliders, comparison],
+                    concurrency_id="gpu_queue", concurrency_limit=1)
 
     with gr.Column(elem_classes=["mono-card"]):
         gr.HTML('<div class="card-title">Nội suy giữa hai khuôn mặt</div>')

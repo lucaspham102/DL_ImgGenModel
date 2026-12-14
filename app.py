@@ -1,7 +1,7 @@
 """
 app.py - Entry point của Interactive Web Demo (VAE vs DCGAN vs SmallDDPM + RePaint Inpainting).
 
-Thiết kế tối giản Monochrome (Apple/Vercel) & Mobile-First trên Gradio 6.33.0.
+Giao diện thích ứng cho máy tính và điện thoại trên Gradio 6.33.0.
 Hỗ trợ chế độ Public Multi-User (hàng đợi chống tràn VRAM concurrency=1, max_size=20).
 Chạy ứng dụng:
     py -3.14 app.py
@@ -20,277 +20,163 @@ from demo.tab_human_eval import build_human_eval_tab
 from demo.tab_vae import build_vae_tab
 
 APP_THEME = gr.themes.Base(
-    primary_hue="neutral",
-    secondary_hue="neutral",
+    primary_hue="teal",
+    secondary_hue="teal",
     neutral_hue="slate",
     radius_size="md",
-    spacing_size="sm",
+    spacing_size="md",
 ).set(
-    body_background_fill="#fafafa",
+    body_background_fill="#f3f7f7",
     background_fill_primary="#ffffff",
-    background_fill_secondary="#fafafa",
+    background_fill_secondary="#f3f7f7",
     block_background_fill="#ffffff",
     block_border_color="#e5e7eb",
     block_border_width="1px",
     border_color_primary="#e5e7eb",
     button_border_width="1px",
-    button_primary_background_fill="#111827",
-    button_primary_background_fill_hover="#1f2937",
-    button_primary_border_color="#111827",
+    button_primary_background_fill="#08786e",
+    button_primary_background_fill_hover="#065f58",
+    button_primary_border_color="#08786e",
     button_primary_text_color="#ffffff",
     button_secondary_background_fill="#f9fafb",
     button_secondary_background_fill_hover="#f3f4f6",
     button_secondary_border_color="#d1d5db",
-    button_secondary_text_color="#111827",
+    button_secondary_text_color="#24434a",
     input_background_fill="#ffffff",
     input_border_color="#d1d5db",
 )
 
 APP_CSS = """
-html, body {
-    margin: 0;
-    padding: 0;
-    overflow-x: hidden;
-}
-body, .gradio-container {
-    background: #fafafa !important;
-    color: #111827 !important;
-}
 .gradio-container {
-    max-width: 1200px !important;
-    margin: 0 auto !important;
-    padding: 14px 18px 28px !important;
-    box-sizing: border-box !important;
+    --font: "Segoe UI", Arial, sans-serif;
+    --muted: #506570;
+    --accent: #08786e;
+    max-width: 1220px !important;
+    margin: auto;
+    padding: 26px 24px !important;
 }
-/* Header tối giản không khung card dày */
+.dark .gradio-container, .gradio-container.dark {
+    --muted: #b0c4ce;
+    --accent: #5eead4;
+}
 .app-header {
-    padding: 4px 2px 10px 2px;
-    margin: 0;
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+    padding: 28px 34px;
+    border-radius: 20px;
+    background: linear-gradient(110deg, #102738, #10464e 62%, #08786e);
 }
-.app-title {
-    font-size: 20px;
-    font-weight: 600;
-    letter-spacing: -0.02em;
-    color: #111827;
+.app-header::after {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    inset: -105% -6% -130% 40%;
+    background: repeating-radial-gradient(ellipse at center,
+        transparent 0 9px, #8affdf77 10px, transparent 11px 14px);
+    transform: rotate(-16deg) scaleY(.67);
+    mask-image: linear-gradient(90deg, transparent, black 65%);
+}
+.app-header .app-title {
+    font-size: clamp(24px, 3vw, 34px);
+    letter-spacing: -.035em;
     line-height: 1.25;
+    color: white;
     margin: 0;
 }
-.app-subtitle {
-    font-size: 13px;
-    color: #6b7280;
-    margin: 2px 0 0 0;
-    line-height: 1.35;
+.app-header .app-subtitle {
+    margin: 7px 0 0;
+    color: #cff3ec;
+    font-size: 15px;
+    line-height: 1.5;
 }
-/* Tab bar tối giản monochrome: 1 hàng gọn trên mobile 390px */
 .tab-nav {
-    border-bottom: 1px solid #e5e7eb !important;
-    gap: 2px !important;
-    flex-wrap: nowrap !important;
-    overflow-x: auto !important;
-    scrollbar-width: none !important;
-}
-.tab-nav::-webkit-scrollbar {
-    display: none !important;
-}
-.tab-nav button,
-[role="tablist"] button {
-    font-size: 13.5px !important;
-    font-weight: 500 !important;
-    color: #6b7280 !important;
-    background: transparent !important;
+    gap: 6px !important;
     border: none !important;
-    border-bottom: 2px solid transparent !important;
-    border-radius: 0 !important;
-    padding: 8px 12px !important;
-    white-space: nowrap !important;
+    padding: 6px 0;
 }
-.tab-nav button.selected,
-[role="tablist"] button[aria-selected="true"] {
-    color: #111827 !important;
+.tab-nav button[role="tab"] {
+    font-size: 15px !important;
     font-weight: 600 !important;
-    border-bottom: 2px solid #111827 !important;
+    color: var(--muted) !important;
+    background: transparent !important;
+    border: none !important;
+    border-radius: 10px !important;
+    padding: 10px 22px !important;
 }
-/* Thanh điều khiển gọn, giữ nhãn rõ ràng và không cắt spinbutton của Slider */
+.tab-nav button[role="tab"]:hover {
+    background: var(--background-fill-secondary) !important;
+}
+.tab-nav button[aria-selected="true"] {
+    color: var(--accent) !important;
+    background: color-mix(in srgb, var(--accent) 12%, transparent) !important;
+}
+.gradio-container [role="tabpanel"] {
+    border: none !important;
+    padding: 0 !important;
+}
+.control-bar, .mono-card {
+    background: var(--block-background-fill) !important;
+    border: 1px solid var(--block-border-color) !important;
+    border-radius: 16px !important;
+    padding: 16px !important;
+    box-shadow: 0 4px 14px #123c4608;
+    box-sizing: border-box;
+}
 .control-bar {
-    background: #ffffff !important;
-    border: 1px solid #e5e7eb !important;
-    border-radius: 10px !important;
-    padding: 12px 14px !important;
-    margin-bottom: 12px !important;
-    box-shadow: none !important;
-    display: flex !important;
     align-items: flex-end !important;
-    flex-wrap: wrap !important;
-    gap: 10px !important;
-    box-sizing: border-box !important;
+    gap: 14px !important;
+    padding: 18px 22px !important;
 }
-.control-bar > * {
-    min-width: 0 !important;
-    max-width: 100% !important;
-}
-.control-bar > div,
-.control-bar .form {
-    background: transparent !important;
+.control-bar .form, .control-bar .block {
     border: none !important;
     box-shadow: none !important;
     padding: 0 !important;
-    margin: 0 !important;
-}
-button.primary {
-    background: #111827 !important;
-    border: 1px solid #111827 !important;
-    color: #ffffff !important;
-    min-height: 42px !important;
-    white-space: nowrap !important;
-}
-button.primary:hover {
-    background: #1f2937 !important;
-    border-color: #1f2937 !important;
-}
-.control-bar .block {
     background: transparent !important;
-    border: none !important;
-    box-shadow: none !important;
-    padding: 0 !important;
 }
-.control-bar .wrap,
-.control-bar fieldset {
-    border: none !important;
-    background: transparent !important;
-    padding: 0 !important;
-    margin: 0 !important;
+.control-bar .form { gap: 16px !important; }
+.control-bar label > span, .control-bar legend {
+    font-size: 14px !important;
+    font-weight: 600 !important;
 }
-.control-bar label > span,
-.control-bar fieldset > legend,
-.control-bar [data-testid="block-info"] {
-    font-size: 12px !important;
-    font-weight: 500 !important;
-    color: #4b5563 !important;
-    margin-bottom: 4px !important;
-    line-height: 1.25 !important;
-}
-.control-bar .wrap-inner,
-.control-bar .wrap > label {
-    min-height: 42px !important;
-}
-.control-bar [data-testid="number"] input[type="number"],
-.control-bar .gr-number input[type="number"] {
-    min-height: 42px !important;
-    height: 42px !important;
-    box-sizing: border-box !important;
-}
-.control-bar > button,
-.control-bar button.primary,
-.control-bar button.secondary,
-.control-bar .secondary-btn {
-    min-height: 42px !important;
-    height: 42px !important;
-    white-space: nowrap !important;
-    box-sizing: border-box !important;
-}
-.control-bar .block:has(.slider_input_container),
-.control-bar .form:has(.slider_input_container),
-.control-bar .wrap:has(.slider_input_container),
-.slider_input_container {
-    overflow: visible !important;
-    height: auto !important;
-    min-height: 0 !important;
-}
-.slider_input_container {
-    display: flex !important;
-    align-items: center !important;
-    gap: 6px !important;
-    width: 100% !important;
-    box-sizing: border-box !important;
-}
-.slider_input_container input[type="range"] {
-    min-width: 0 !important;
-    flex: 1 1 0 !important;
-    width: auto !important;
-}
-.slider_input_container .min_value,
-.slider_input_container .max_value {
-    display: inline !important;
-    flex: 0 0 auto !important;
-    font-size: 11.5px !important;
-    line-height: 1.2 !important;
-    white-space: nowrap !important;
-}
-.head {
-    align-items: center !important;
-    gap: 6px !important;
-    margin-bottom: 6px !important;
-    flex-wrap: nowrap !important;
-}
-.head > label {
-    white-space: nowrap !important;
-}
-.head .tab-like-container {
-    height: 28px !important;
-    min-height: 28px !important;
-    margin-bottom: 0 !important;
-    flex: 0 0 auto !important;
-}
-.head input[type="number"],
-.head button,
-.range_slider input[type="number"] {
-    min-height: 26px !important;
-    height: 26px !important;
-    line-height: 1.2 !important;
-    padding: 2px 6px !important;
-    box-sizing: border-box !important;
-}
-/* Nút phụ & Preset có viền rõ ràng, tối thiểu 42px dễ chạm trên mobile */
-button.secondary,
-.secondary-btn,
-.secondary-btn button,
-.preset-btn,
-.preset-btn button,
-.preset-row button {
-    border: 1px solid #d1d5db !important;
-    background: #f9fafb !important;
-    color: #111827 !important;
-    min-height: 42px !important;
-    white-space: nowrap !important;
-    border-radius: 8px !important;
-    box-shadow: none !important;
-}
-button.secondary:hover,
-.secondary-btn:hover,
-.secondary-btn button:hover,
-.preset-btn:hover,
-.preset-btn button:hover,
-.preset-row button:hover {
-    background: #f3f4f6 !important;
-    border-color: #9ca3af !important;
-}
-/* Card trắng viền mảnh */
-.mono-card {
-    background: #ffffff !important;
-    border: 1px solid #e5e7eb !important;
+button.primary, button.secondary {
+    min-height: 44px;
     border-radius: 10px !important;
-    padding: 12px !important;
-    box-shadow: none !important;
+    font-weight: 600 !important;
 }
-.card-title {
-    font-size: 14px;
-    font-weight: 600;
-    color: #111827;
-    line-height: 1.3;
-    margin-bottom: 8px;
+.mono-card {
+    gap: 12px !important;
+    --marker: var(--accent);
+}
+.comparison-grid {
+    display: grid !important;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 16px !important;
+}
+.comparison-grid .mono-card { min-width: 0 !important; }
+.comparison-grid .mono-card:nth-child(2) { --marker: #8263dc; }
+.comparison-grid .mono-card:nth-child(3) { --marker: #3784de; }
+.comparison-grid .mono-card:nth-child(4) { --marker: #e68a34; }
+.card-title, .section-title {
+    font-size: 17px;
+    font-weight: 650;
+    line-height: 1.4;
+    color: var(--body-text-color);
+}
+.card-title::before {
+    content: "";
+    display: inline-block;
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--marker);
+    margin-right: 9px;
 }
 .card-sub {
-    font-size: 12px;
-    color: #6b7280;
-    line-height: 1.4;
-    margin-top: 8px;
-}
-.section-title {
-    font-size: 13.5px;
-    font-weight: 600;
-    color: #111827;
-    line-height: 1.3;
-    margin-bottom: 8px;
+    font-size: 14px;
+    color: var(--muted);
+    line-height: 1.5;
+    font-variant-numeric: tabular-nums;
 }
 /* Ảnh và slider sạch sẽ */
 .clean-img, .clean-img > div, .clean-img img {
@@ -413,7 +299,7 @@ button.secondary:hover,
     border-collapse: collapse;
     table-layout: fixed;
     font-size: 13px;
-    color: #111827;
+    color: var(--body-text-color);
 }
 .bench-table th,
 .bench-table td {
@@ -423,7 +309,7 @@ button.secondary:hover,
 }
 .bench-table th {
     font-weight: 600;
-    color: #6b7280;
+    color: var(--muted);
     font-size: 12px;
     text-align: right;
 }
@@ -436,116 +322,46 @@ button.secondary:hover,
     width: 34%;
     text-align: left;
     font-weight: 600;
-    color: #111827;
+    color: var(--body-text-color);
 }
 .bench-table tr:last-child td {
     border-bottom: none;
 }
+@media (max-width: 980px) {
+    .comparison-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 @media (max-width: 768px) {
-    .app-title {
-        font-size: 18px;
-    }
-    .tab-nav {
-        gap: 0 !important;
-        justify-content: flex-start !important;
-    }
-    .tab-nav button,
-    [role="tablist"] button {
+    .gradio-container { padding: 12px !important; }
+    .app-header { padding: 20px; }
+    .app-header::after { opacity: .4; }
+    .app-header .app-subtitle { font-size: 14px; }
+    .tab-nav { gap: 2px !important; }
+    .tab-nav button[role="tab"] {
         font-size: 13px !important;
-        padding: 7px 9px !important;
-        flex: 0 0 auto !important;
+        padding: 10px 8px !important;
     }
-    .row:has(> .mono-card) {
-        flex-direction: column !important;
+    .control-bar, .mono-card {
+        min-width: 0 !important;
+        padding: 12px !important;
         gap: 10px !important;
     }
-    .mono-card {
-        padding: 10px !important;
-        flex: 1 1 100% !important;
-        width: 100% !important;
-        max-width: 100% !important;
-        min-width: 0 !important;
-        box-sizing: border-box !important;
-    }
-    .control-bar {
-        padding: 10px !important;
-        width: 100% !important;
-        max-width: 100% !important;
-        box-sizing: border-box !important;
-    }
-    .control-bar > div {
-        flex: 1 1 130px !important;
-        min-width: 110px !important;
-        max-width: 100% !important;
-    }
-    .control-bar > div:has(.slider_input_container),
-    .control-bar .block:has(.slider_input_container),
-    .control-bar .form:has(.slider_input_container) {
-        flex: 1 1 100% !important;
-        width: 100% !important;
-        min-width: 0 !important;
-        margin-bottom: 6px !important;
-        overflow: visible !important;
-    }
-    .control-bar > button,
-    .control-bar button.primary,
-    .control-bar button.secondary,
-    .control-bar .secondary-btn {
-        flex: 1 1 auto !important;
-        min-width: max-content !important;
-        width: auto !important;
-        max-width: 100% !important;
-        padding: 0 14px !important;
-    }
-    .preset-row button {
-        font-size: 12.5px !important;
-        padding: 6px 4px !important;
-    }
+    .control-bar > .form { flex-basis: 100% !important; }
+    .control-bar .block { min-width: min(125px, 100%) !important; }
+    .control-bar .block:has(.slider_input_container) { flex-basis: 100% !important; }
+    .control-bar > button { flex: 1 1 auto !important; }
+    .comparison-grid { gap: 10px !important; }
+    .comparison-grid .mono-card { padding: 10px !important; }
+    .card-title, .section-title { font-size: 15px; }
+    .card-sub, .bench-table { font-size: 12px; }
+    .bench-table th, .bench-table td { padding: 7px 3px; }
+    .preset-row button { min-width: 0 !important; padding: 6px 3px !important; }
     .sample-strip .grid-container {
         grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
     }
-    .bench-table {
-        font-size: 12px;
-    }
-    .bench-table th,
-    .bench-table td {
-        padding: 7px 4px;
-    }
 }
-"""
-
-APP_HEAD_CSS = """
-<style>
-@media (max-width: 768px) {
-    html,
-    body,
-    gradio-app,
-    .gradio-container,
-    .gradio-container > .main,
-    .gradio-container .wrap,
-    .gradio-container .contain {
-        width: 100% !important;
-        max-width: 100% !important;
-        margin-left: 0 !important;
-        margin-right: 0 !important;
-        padding-left: 0 !important;
-        padding-right: 0 !important;
-        box-sizing: border-box !important;
-    }
-    .gradio-container {
-        padding: 8px 10px 24px !important;
-        overflow-x: hidden !important;
-    }
-    .control-bar .block:has(.slider_input_container),
-    .control-bar .form:has(.slider_input_container),
-    .control-bar .wrap:has(.slider_input_container),
-    .slider_input_container {
-        overflow: visible !important;
-        height: auto !important;
-        min-height: 0 !important;
-    }
+@media (max-width: 360px) {
+    .comparison-grid { grid-template-columns: 1fr; }
 }
-</style>
 """
 
 
@@ -553,7 +369,7 @@ def _build_header_html(loader: ModelLoader | None = None) -> str:
     return (
         '<header class="app-header">'
         '  <h1 class="app-title">CelebA Face Generation</h1>'
-        '  <p class="app-subtitle">VAE · DCGAN · SmallDDPM</p>'
+        '  <p class="app-subtitle">Sinh ảnh khuôn mặt và so sánh VAE, DCGAN với SmallDDPM.</p>'
         '</header>'
     )
 
@@ -568,7 +384,7 @@ def build_app(loader: ModelLoader | None = None, preload_defaults: bool = True) 
         with gr.Tabs():
             with gr.Tab("So sánh"):
                 build_compare_tab(loader, preload=preload_defaults)
-            with gr.Tab("DDPM"):
+            with gr.Tab("SmallDDPM"):
                 build_ddpm_tab(loader, preload=preload_defaults)
             with gr.Tab("VAE"):
                 build_vae_tab(loader)
@@ -596,7 +412,6 @@ def main() -> None:
         max_file_size="15mb",
         theme=APP_THEME,
         css=APP_CSS,
-        head=APP_HEAD_CSS,
     )
 
 
