@@ -27,6 +27,8 @@ logs/
 wandb/
 outputs/*
 !outputs/.gitkeep
+!outputs/human_eval_pack/
+!outputs/human_eval_pack/**
 
 
 # Virtual environments
@@ -40,5 +42,9 @@ env/
 .DS_Store
 Thumbs.db
 .gradio/
+
+# Local slide/audit drafts
+FINAL_METRICS_FOR_SLIDES.md
+PROJECT_AUDIT_FOR_REVIEW.md
 
 

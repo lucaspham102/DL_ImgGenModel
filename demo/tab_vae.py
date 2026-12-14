@@ -34,7 +34,7 @@ def run_vae_basic(
     loader: ModelLoader,
 ) -> Tuple[Image.Image, str]:
     """Sinh mẫu cơ bản từ checkpoint VAE đã chốt bằng Generator cục bộ."""
-    num_images = max(1, min(int(num_images), 8))
+    num_images = max(1, min(4 if num_images is None else int(float(num_images)), 8))
     if _is_blank_or_invalid_seed(seed):
         gr.Warning("Ô Seed đang trống hoặc không hợp lệ — đang dùng seed mặc định 42.")
     seed_int = sanitize_seed(seed)
@@ -147,11 +147,15 @@ def build_vae_tab(loader: ModelLoader) -> None:
     directions = load_directions() if WEIGHTS.exists() and samples else None
 
     def compare(index, smile, glasses, blond):
+        idx = max(0, min(0 if index is None else int(index), len(samples) - 1))
         if directions is None:
-            return run_vae_reconstruct(index, loader)
-        sample = samples[index]
+            return run_vae_reconstruct(idx, loader)
+        sample = samples[idx]
+        s_val = 0.0 if smile is None else float(smile)
+        g_val = 0.0 if glasses is None else float(glasses)
+        b_val = 0.0 if blond is None else float(blond)
         recon, edited = edit(loader.get_vae(), sample["tensor"].to(loader.device),
-                             directions, [[0, 0, 0], [smile, glasses, blond]])
+                             directions, [[0, 0, 0], [s_val, g_val, b_val]])
         return [(sample["pil_320"], "Ảnh gốc"), (tensor_to_pil(recon, 320), "Tái tạo"),
                 (tensor_to_pil(edited, 320), "Đã chỉnh sửa")]
 

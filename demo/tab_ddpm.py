@@ -11,6 +11,7 @@ import itertools
 import math
 import os
 import random
+import time
 from typing import Any, Dict, List, Optional, Tuple
 
 try:
@@ -19,7 +20,7 @@ except ImportError:  # pragma: no cover
     cv2 = None
 import gradio as gr
 import numpy as np
-from PIL import Image, ImageDraw, ImageOps
+from PIL import Image, ImageDraw, ImageOps, UnidentifiedImageError
 import torch
 
 from demo.model_loader import (
@@ -34,6 +35,12 @@ from demo.model_loader import (
 
 SLIDER_MODE_ORIG = "Ảnh gốc ↔ Vẽ bù"
 SLIDER_MODE_MASKED = "Đã che ↔ Vẽ bù"
+
+DEFAULT_INPAINT_STEPS = 100
+DEFAULT_INPAINT_ETA = 1.0
+DEFAULT_INPAINT_RESAMPLE = 3
+DEFAULT_STUDIO_STEPS = 100
+DEFAULT_STUDIO_ETA = 1.0
 
 # Tọa độ tỷ lệ (x1, y1, x2, y2) khớp vùng mặt CelebA CenterCrop(148)->64x64
 MASK_PRESETS: Dict[str, Tuple[float, float, float, float]] = {
@@ -221,13 +228,13 @@ def _apply_preset_to_editor(
     editor_value: Optional[Dict[str, Any] | Image.Image],
     preset_name: Optional[str],
     default_bg: Image.Image,
-) -> Tuple[Dict[str, Any], Image.Image, Optional[str], Image.Image]:
+) -> Tuple[Dict[str, Any], Image.Image, Optional[str]]:
     bg = clean_bg if clean_bg is not None else _extract_bg_from_editor(editor_value, default_bg)
     bg_rgb = _flatten_rgba_to_rgb(bg)
     clean_320 = bg_rgb if bg_rgb.size == (320, 320) else prepare_portrait_preview(bg_rgb, size=320, max_input_side=1024)
     active_preset = preset_name if (preset_name and preset_name in MASK_PRESETS) else None
     disp_dict = make_editor_display_with_preset(clean_320, active_preset)
-    return disp_dict, clean_320, active_preset, disp_dict["background"]
+    return disp_dict, clean_320, active_preset
 
 
 def _images_match_64(img_a: Optional[Image.Image], img_b: Optional[Image.Image], max_mad: float = 6.0) -> bool:
@@ -477,7 +484,7 @@ def align_face_for_celeba(img: Image.Image, out_size: int = 320) -> Tuple[Image.
                     aligned,
                     True,
                     '<div class="card-sub status-ok">'
-                    "✓ <strong>2-Eye Align</strong> — Đã xoay thẳng &amp; khớp 2 mắt chuẩn CelebA (64×64). Hãy tô vùng che hoặc chọn Preset."
+                    "✓ <strong>Đã tự căn chỉnh (2-Eye Align)</strong> — Đã xoay thẳng &amp; khớp 2 mắt chuẩn CelebA (64×64). Hãy tô vùng che hoặc chọn Preset."
                     "</div>",
                 )
 
@@ -506,7 +513,7 @@ def align_face_for_celeba(img: Image.Image, out_size: int = 320) -> Tuple[Image.
                 aligned,
                 True,
                 '<div class="card-sub status-ok">'
-                "✓ <strong>Haar Calibrated</strong> — Đã căn chỉnh khung mặt chuẩn CelebA (64×64). Hãy tô vùng che hoặc chọn Preset."
+                "✓ <strong>Đã tự căn chỉnh (Haar Calibrated)</strong> — Đã căn chỉnh khung mặt chuẩn CelebA (64×64). Hãy tô vùng che hoặc chọn Preset."
                 "</div>",
             )
 
@@ -516,7 +523,7 @@ def align_face_for_celeba(img: Image.Image, out_size: int = 320) -> Tuple[Image.
         fallback,
         False,
         '<div class="card-sub status-warn">'
-        "⚠ <strong>CenterCrop</strong> — Không phát hiện rõ khuôn mặt, đã tự động cắt vuông giữa (64×64). Hãy tô vùng che hoặc chọn Preset."
+        "⚠ <strong>Đã tự căn chỉnh (CenterCrop)</strong> — Không phát hiện rõ khuôn mặt, đã tự động cắt vuông giữa (64×64). Hãy tô vùng che hoặc chọn Preset."
         "</div>",
     )
 
@@ -654,19 +661,24 @@ def _format_inpaint_sub_html(
 def _execute_inpaint_batch(
     x_known: torch.Tensor,
     mask: torch.Tensor,
-    sample_steps: int,
-    eta: float,
-    resample_steps: int,
+    sample_steps: Any,
+    eta: Any,
+    resample_steps: Any,
     seed: Any,
-    num_variants: int,
+    num_variants: Any,
     loader: ModelLoader,
     slider_mode: str = SLIDER_MODE_ORIG,
 ) -> Tuple[Tuple[Image.Image, Image.Image], List[Tuple[Image.Image, str]], str, Dict[str, Image.Image]]:
     """Thực thi RePaint Inpainting chung và đóng gói ImageSlider + Gallery + info HTML + State."""
-    steps_clamped = max(20, min(int(sample_steps), 100))
-    eta_clamped = max(0.0, min(float(eta), 1.0))
-    resample_clamped = max(1, min(int(resample_steps), 3))
-    variants_clamped = 4 if int(num_variants) >= 4 else 1
+    raw_steps = DEFAULT_INPAINT_STEPS if sample_steps is None else int(float(sample_steps))
+    raw_eta = DEFAULT_INPAINT_ETA if eta is None else float(eta)
+    raw_resample = DEFAULT_INPAINT_RESAMPLE if resample_steps is None else int(float(resample_steps))
+    raw_variants = 1 if num_variants is None else int(float(num_variants))
+
+    steps_clamped = max(20, min(raw_steps, 100))
+    eta_clamped = max(0.0, min(raw_eta, 1.0))
+    resample_clamped = max(1, min(raw_resample, 3))
+    variants_clamped = 4 if raw_variants >= 4 else 1
     seed_int = sanitize_seed(seed)
 
     x_batch = x_known.repeat(variants_clamped, 1, 1, 1)
@@ -717,17 +729,25 @@ def _execute_inpaint_batch(
 @torch.inference_mode()
 def run_ddpm_inpaint_editor(
     editor_value: Optional[Dict[str, Any] | Image.Image],
-    sample_steps: int,
-    eta: float,
-    resample_steps: int,
+    sample_steps: Any,
+    eta: Any,
+    resample_steps: Any,
     seed: Any,
-    num_variants: int,
+    num_variants: Any,
     loader: ModelLoader,
     slider_mode: str = SLIDER_MODE_ORIG,
     clean_bg: Optional[Image.Image] = None,
     preset_name: Optional[str] = None,
-) -> Tuple[Tuple[Image.Image, Image.Image], List[Tuple[Image.Image, str]], str, Dict[str, Image.Image]]:
+) -> Tuple[Any, Any, Any, Any]:
     """Chạy RePaint Inpainting từ gr.ImageEditor và trả về ImageSlider + Gallery + dòng thông số + State."""
+    has_editor_img = isinstance(editor_value, Image.Image) or (
+        isinstance(editor_value, dict)
+        and (editor_value.get("background") is not None or editor_value.get("composite") is not None)
+    )
+    if not has_editor_img and clean_bg is None:
+        gr.Warning("Khung vẽ đang trống — hãy chọn ảnh mẫu bên trên hoặc tải ảnh chân dung lên.")
+        return gr.skip(), gr.skip(), gr.skip(), gr.skip()
+
     x_known, mask = extract_image_and_mask_from_editor(
         editor_value,
         image_size=64,
@@ -800,10 +820,10 @@ def run_ddpm_inpaint(
     x_known, src_desc = _resolve_source_tensor(source_mode, sample_label, uploaded_img, loader)
     mask = build_rect_mask(x1, y1, x2, y2, size=64)
 
-    steps_clamped = max(20, min(int(sample_steps), 100))
-    eta_clamped = max(0.0, min(float(eta), 1.0))
-    resample_clamped = max(1, min(int(resample_steps), 3))
-    variants_clamped = 4 if int(num_variants) >= 4 else 1
+    steps_clamped = max(20, min(DEFAULT_INPAINT_STEPS if sample_steps is None else int(float(sample_steps)), 100))
+    eta_clamped = max(0.0, min(DEFAULT_INPAINT_ETA if eta is None else float(eta), 1.0))
+    resample_clamped = max(1, min(DEFAULT_INPAINT_RESAMPLE if resample_steps is None else int(float(resample_steps)), 3))
+    variants_clamped = 4 if (1 if num_variants is None else int(float(num_variants))) >= 4 else 1
 
     x_batch = x_known.repeat(variants_clamped, 1, 1, 1)
     mask_batch = mask.repeat(variants_clamped, 1, 1, 1)
@@ -843,19 +863,19 @@ def run_ddpm_inpaint(
 @torch.inference_mode()
 def run_ddpm_studio(
     sampler: str,
-    sample_steps: int,
-    eta: float,
+    sample_steps: Any,
+    eta: Any,
     use_ema: bool,
-    seed: int,
-    num_images: int,
+    seed: Any,
+    num_images: Any,
     loader: ModelLoader,
 ) -> Tuple[Image.Image, Image.Image, str]:
     """Chạy Quá trình khử nhiễu (tối đa 4 ảnh) và trả về lưới ảnh + trajectory 8 bước."""
-    sampler_key = "ddpm" if sampler.upper().startswith("DDPM") else "ddim"
-    num_images = max(1, min(int(num_images), 4))
+    sampler_key = "ddpm" if str(sampler or "DDIM").upper().startswith("DDPM") else "ddim"
+    num_images = max(1, min(4 if num_images is None else int(float(num_images)), 4))
     nrow = 1 if num_images == 1 else 2
-    steps_clamped = max(10, min(int(sample_steps), 100))
-    eta_clamped = max(0.0, min(float(eta), 1.0))
+    steps_clamped = max(10, min(DEFAULT_STUDIO_STEPS if sample_steps is None else int(float(sample_steps)), 100))
+    eta_clamped = max(0.0, min(DEFAULT_STUDIO_ETA if eta is None else float(eta), 1.0))
 
     steps_arg = None if sampler_key == "ddpm" else steps_clamped
     eta_arg = 0.0 if sampler_key == "ddpm" else eta_clamped
@@ -899,9 +919,9 @@ def build_ddpm_tab(loader: ModelLoader, preload: bool = True) -> None:
     if preload:
         init_slider, init_gallery, init_info_html, init_state = run_ddpm_inpaint_editor(
             init_editor_val,
-            50,
-            1.0,
-            3,
+            DEFAULT_INPAINT_STEPS,
+            DEFAULT_INPAINT_ETA,
+            DEFAULT_INPAINT_RESAMPLE,
             42,
             1,
             loader,
@@ -910,7 +930,7 @@ def build_ddpm_tab(loader: ModelLoader, preload: bool = True) -> None:
             preset_name="Mắt",
         )
         init_st_grid, init_st_traj, init_st_html = run_ddpm_studio(
-            "DDIM", 50, 1.0, True, 42, 4, loader
+            "DDIM", DEFAULT_STUDIO_STEPS, DEFAULT_STUDIO_ETA, True, 42, 4, loader
         )
     else:
         init_slider = (default_bg_320, default_bg_320)
@@ -927,7 +947,6 @@ def build_ddpm_tab(loader: ModelLoader, preload: bool = True) -> None:
         with gr.Tab("Vẽ bù (RePaint)"):
             clean_bg_state = gr.State(value=default_bg_320)
             preset_mask_state = gr.State(value="Mắt")
-            expected_editor_bg_state = gr.State(value=init_editor_val["background"])
             sample_strip = gr.Gallery(
                 value=[s["pil_256"] for s in samples],
                 show_label=False,
@@ -940,6 +959,13 @@ def build_ddpm_tab(loader: ModelLoader, preload: bool = True) -> None:
                 interactive=False,
                 type="pil",
                 elem_classes=["sample-strip"],
+            )
+            upload_btn = gr.UploadButton(
+                "📤 Tải ảnh chân dung lên",
+                file_types=["image"],
+                variant="secondary",
+                size="sm",
+                elem_classes=["secondary-btn", "upload-portrait-btn"],
             )
 
             with gr.Row():
@@ -954,7 +980,7 @@ def build_ddpm_tab(loader: ModelLoader, preload: bool = True) -> None:
                         buttons=[],
                         container=False,
                         height=340,
-                        sources=("upload",),
+                        sources=(),
                         transforms=(),
                         layers=gr.LayerOptions(allow_additional_layers=False),
                         brush=gr.Brush(
@@ -966,8 +992,36 @@ def build_ddpm_tab(loader: ModelLoader, preload: bool = True) -> None:
                         eraser=gr.Eraser(default_size=26),
                         elem_classes=["re-editor"],
                     )
+
+                    _orig_convert = inpaint_editor.convert_and_format_image
+                    _orig_preprocess = inpaint_editor.preprocess
+
+                    def _resilient_convert(file, flatten_on_white: bool = False):
+                        last_exc = None
+                        for attempt in range(5):
+                            try:
+                                return _orig_convert(file, flatten_on_white=flatten_on_white)
+                            except (UnidentifiedImageError, PermissionError, OSError) as exc:
+                                last_exc = exc
+                                if attempt < 4:
+                                    time.sleep(0.04)
+                        raise last_exc
+
+                    def _resilient_preprocess(payload):
+                        if payload is None:
+                            return None
+                        try:
+                            return _orig_preprocess(payload)
+                        except (UnidentifiedImageError, PermissionError, OSError):
+                            if getattr(payload, "id", None) is None and getattr(payload, "background", None) is not None:
+                                fallback_payload = payload.model_copy(update={"composite": payload.background})
+                                return _orig_preprocess(fallback_payload)
+                            raise
+
+                    inpaint_editor.convert_and_format_image = _resilient_convert
+                    inpaint_editor.preprocess = _resilient_preprocess
                     upload_status_html = gr.HTML(
-                        value='<div class="card-sub">Chọn 1 trong 8 ảnh CelebA Test ở trên hoặc tải ảnh chân dung của bạn lên khung vẽ.</div>'
+                        value='<div class="card-sub">Chọn 1 trong 8 ảnh CelebA Test ở trên hoặc bấm <strong>📤 Tải ảnh chân dung lên</strong> để tự động cắt &amp; căn chỉnh khuôn mặt.</div>'
                     )
                     gr.HTML(
                         '<div class="card-sub" style="font-size:12.5px; opacity:0.85;">'
@@ -988,10 +1042,16 @@ def build_ddpm_tab(loader: ModelLoader, preload: bool = True) -> None:
 
                     with gr.Accordion("Tùy chỉnh nâng cao", open=False):
                         with gr.Row():
-                            inpaint_steps = gr.Slider(20, 100, value=50, step=10, label="Steps", min_width=120)
-                            inpaint_eta = gr.Slider(0.0, 1.0, value=1.0, step=0.1, label="η", min_width=120)
+                            inpaint_steps = gr.Slider(
+                                20, 100, value=DEFAULT_INPAINT_STEPS, step=10, label="Steps", min_width=120
+                            )
+                            inpaint_eta = gr.Slider(
+                                0.0, 1.0, value=DEFAULT_INPAINT_ETA, step=0.1, label="η", min_width=120
+                            )
                         with gr.Row():
-                            resample_steps = gr.Slider(1, 3, value=3, step=1, label="Jump-back U", min_width=120)
+                            resample_steps = gr.Slider(
+                                1, 3, value=DEFAULT_INPAINT_RESAMPLE, step=1, label="Jump-back U", min_width=120
+                            )
                         with gr.Row(equal_height=False, elem_classes=["control-bar"]):
                             num_variants = gr.Radio(
                                 choices=[1, 4], value=1, label="Số phương án", show_label=True, container=True, scale=2
@@ -1038,32 +1098,30 @@ def build_ddpm_tab(loader: ModelLoader, preload: bool = True) -> None:
                         elem_classes=["result-gallery"],
                     )
 
-            def _on_sample_strip_select(evt: gr.SelectData) -> Tuple[Dict[str, Any], Image.Image, None, Image.Image, str]:
+            def _on_sample_strip_select(evt: gr.SelectData) -> Tuple[Dict[str, Any], Image.Image, None, str]:
                 idx = int(evt.index) if evt is not None and evt.index is not None else 0
                 idx = max(0, min(idx, len(samples) - 1))
                 chosen_320 = samples[idx]["pil_320"]
                 disp_dict = make_editor_display_with_preset(chosen_320, None)
                 msg = '<div class="card-sub">✓ Đã nạp ảnh mẫu CelebA Test chuẩn 64×64. Hãy tô vùng che hoặc chọn Preset.</div>'
-                return disp_dict, chosen_320, None, disp_dict["background"], msg
+                return disp_dict, chosen_320, None, msg
 
-            def _on_editor_upload(
-                editor_value: Optional[Dict[str, Any] | Image.Image],
-                expected_bg: Optional[Image.Image],
-            ):
-                if editor_value is None:
-                    return gr.skip(), gr.skip(), gr.skip(), gr.skip(), gr.skip()
-                bg: Optional[Image.Image] = None
-                if isinstance(editor_value, dict):
-                    bg = editor_value.get("background") or editor_value.get("composite")
-                elif isinstance(editor_value, Image.Image):
-                    bg = editor_value
-                if bg is None:
-                    return gr.skip(), gr.skip(), gr.skip(), gr.skip(), gr.skip()
-                if _images_match_64(bg, expected_bg):
-                    return gr.skip(), gr.skip(), gr.skip(), gr.skip(), gr.skip()
-                aligned_320, _, status_html = align_face_for_celeba(bg, out_size=320)
+            def _on_portrait_upload(uploaded_file: Any):
+                if not uploaded_file:
+                    return gr.skip(), gr.skip(), gr.skip(), gr.skip()
+                item = uploaded_file[0] if isinstance(uploaded_file, list) else uploaded_file
+                file_path = getattr(item, "name", item)
+                if not file_path or not os.path.isfile(str(file_path)):
+                    gr.Warning("Không tìm thấy file ảnh vừa tải lên.")
+                    return gr.skip(), gr.skip(), gr.skip(), gr.skip()
+                try:
+                    with Image.open(file_path) as raw_im:
+                        aligned_320, _, status_html = align_face_for_celeba(raw_im, out_size=320)
+                except (UnidentifiedImageError, OSError):
+                    gr.Warning("Không thể đọc file ảnh. Vui lòng chọn ảnh JPG, PNG hoặc WebP hợp lệ.")
+                    return gr.skip(), gr.skip(), gr.skip(), gr.skip()
                 disp_dict = make_editor_display_with_preset(aligned_320, None)
-                return disp_dict, aligned_320, None, disp_dict["background"], status_html
+                return disp_dict, aligned_320, None, status_html
 
             sample_strip.select(
                 fn=_on_sample_strip_select,
@@ -1071,21 +1129,19 @@ def build_ddpm_tab(loader: ModelLoader, preload: bool = True) -> None:
                     inpaint_editor,
                     clean_bg_state,
                     preset_mask_state,
-                    expected_editor_bg_state,
                     upload_status_html,
                 ],
                 queue=False,
                 show_progress="hidden",
             )
 
-            inpaint_editor.upload(
-                fn=_on_editor_upload,
-                inputs=[inpaint_editor, expected_editor_bg_state],
+            upload_btn.upload(
+                fn=_on_portrait_upload,
+                inputs=[upload_btn],
                 outputs=[
                     inpaint_editor,
                     clean_bg_state,
                     preset_mask_state,
-                    expected_editor_bg_state,
                     upload_status_html,
                 ],
                 queue=False,
@@ -1093,8 +1149,8 @@ def build_ddpm_tab(loader: ModelLoader, preload: bool = True) -> None:
             )
 
             inpaint_editor.clear(
-                fn=lambda: (None, None, None),
-                outputs=[clean_bg_state, preset_mask_state, expected_editor_bg_state],
+                fn=lambda: (None, None),
+                outputs=[clean_bg_state, preset_mask_state],
                 queue=False,
                 show_progress="hidden",
             )
@@ -1102,42 +1158,42 @@ def build_ddpm_tab(loader: ModelLoader, preload: bool = True) -> None:
             btn_eyes.click(
                 fn=lambda cbg: _apply_preset_to_editor(cbg, None, "Mắt", default_bg_320),
                 inputs=[clean_bg_state],
-                outputs=[inpaint_editor, clean_bg_state, preset_mask_state, expected_editor_bg_state],
+                outputs=[inpaint_editor, clean_bg_state, preset_mask_state],
                 queue=False,
                 show_progress="hidden",
             )
             btn_mouth.click(
                 fn=lambda cbg: _apply_preset_to_editor(cbg, None, "Miệng", default_bg_320),
                 inputs=[clean_bg_state],
-                outputs=[inpaint_editor, clean_bg_state, preset_mask_state, expected_editor_bg_state],
+                outputs=[inpaint_editor, clean_bg_state, preset_mask_state],
                 queue=False,
                 show_progress="hidden",
             )
             btn_center.click(
                 fn=lambda cbg: _apply_preset_to_editor(cbg, None, "Giữa", default_bg_320),
                 inputs=[clean_bg_state],
-                outputs=[inpaint_editor, clean_bg_state, preset_mask_state, expected_editor_bg_state],
+                outputs=[inpaint_editor, clean_bg_state, preset_mask_state],
                 queue=False,
                 show_progress="hidden",
             )
             btn_right.click(
                 fn=lambda cbg: _apply_preset_to_editor(cbg, None, "Nửa mặt", default_bg_320),
                 inputs=[clean_bg_state],
-                outputs=[inpaint_editor, clean_bg_state, preset_mask_state, expected_editor_bg_state],
+                outputs=[inpaint_editor, clean_bg_state, preset_mask_state],
                 queue=False,
                 show_progress="hidden",
             )
             btn_full.click(
                 fn=lambda cbg: _apply_preset_to_editor(cbg, None, "Che hết", default_bg_320),
                 inputs=[clean_bg_state],
-                outputs=[inpaint_editor, clean_bg_state, preset_mask_state, expected_editor_bg_state],
+                outputs=[inpaint_editor, clean_bg_state, preset_mask_state],
                 queue=False,
                 show_progress="hidden",
             )
             btn_clear.click(
                 fn=lambda cbg: _apply_preset_to_editor(cbg, None, None, default_bg_320),
                 inputs=[clean_bg_state],
-                outputs=[inpaint_editor, clean_bg_state, preset_mask_state, expected_editor_bg_state],
+                outputs=[inpaint_editor, clean_bg_state, preset_mask_state],
                 queue=False,
                 show_progress="hidden",
             )
@@ -1182,8 +1238,12 @@ def build_ddpm_tab(loader: ModelLoader, preload: bool = True) -> None:
                 sampler = gr.Radio(
                     choices=["DDIM", "DDPM-500"], value="DDIM", label="Sampler", show_label=True, container=True, scale=2
                 )
-                sample_steps = gr.Slider(10, 100, step=5, value=50, label="Steps", scale=2, min_width=130)
-                eta = gr.Slider(0.0, 1.0, step=0.1, value=1.0, label="η", scale=2, min_width=130)
+                sample_steps = gr.Slider(
+                    10, 100, step=5, value=DEFAULT_STUDIO_STEPS, label="Steps", scale=2, min_width=130
+                )
+                eta = gr.Slider(
+                    0.0, 1.0, step=0.1, value=DEFAULT_STUDIO_ETA, label="η", scale=2, min_width=130
+                )
                 use_ema = gr.Checkbox(value=True, label="Dùng EMA", scale=1)
 
             with gr.Row(equal_height=False, elem_classes=["control-bar"]):

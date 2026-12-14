@@ -1,0 +1,249 @@
+{
+  "seed": 42,
+  "per_source": 10,
+  "total_images": 40,
+  "upscale": 256,
+  "ddpm_config": "DDIM-100, eta=1.0, EMA",
+  "items": [
+    {
+      "img_id": "item_01",
+      "filename": "item_01.png",
+      "true_model": "Real",
+      "source_index": 9
+    },
+    {
+      "img_id": "item_02",
+      "filename": "item_02.png",
+      "true_model": "Real",
+      "source_index": 3
+    },
+    {
+      "img_id": "item_03",
+      "filename": "item_03.png",
+      "true_model": "VAE",
+      "source_index": 0
+    },
+    {
+      "img_id": "item_04",
+      "filename": "item_04.png",
+      "true_model": "DDPM",
+      "source_index": 6
+    },
+    {
+      "img_id": "item_05",
+      "filename": "item_05.png",
+      "true_model": "DCGAN",
+      "source_index": 5
+    },
+    {
+      "img_id": "item_06",
+      "filename": "item_06.png",
+      "true_model": "DCGAN",
+      "source_index": 4
+    },
+    {
+      "img_id": "item_07",
+      "filename": "item_07.png",
+      "true_model": "DDPM",
+      "source_index": 0
+    },
+    {
+      "img_id": "item_08",
+      "filename": "item_08.png",
+      "true_model": "VAE",
+      "source_index": 1
+    },
+    {
+      "img_id": "item_09",
+      "filename": "item_09.png",
+      "true_model": "Real",
+      "source_index": 4
+    },
+    {
+      "img_id": "item_10",
+      "filename": "item_10.png",
+      "true_model": "DDPM",
+      "source_index": 2
+    },
+    {
+      "img_id": "item_11",
+      "filename": "item_11.png",
+      "true_model": "DCGAN",
+      "source_index": 1
+    },
+    {
+      "img_id": "item_12",
+      "filename": "item_12.png",
+      "true_model": "DCGAN",
+      "source_index": 8
+    },
+    {
+      "img_id": "item_13",
+      "filename": "item_13.png",
+      "true_model": "DCGAN",
+      "source_index": 3
+    },
+    {
+      "img_id": "item_14",
+      "filename": "item_14.png",
+      "true_model": "VAE",
+      "source_index": 8
+    },
+    {
+      "img_id": "item_15",
+      "filename": "item_15.png",
+      "true_model": "VAE",
+      "source_index": 2
+    },
+    {
+      "img_id": "item_16",
+      "filename": "item_16.png",
+      "true_model": "DDPM",
+      "source_index": 4
+    },
+    {
+      "img_id": "item_17",
+      "filename": "item_17.png",
+      "true_model": "DDPM",
+      "source_index": 5
+    },
+    {
+      "img_id": "item_18",
+      "filename": "item_18.png",
+      "true_model": "DCGAN",
+      "source_index": 6
+    },
+    {
+      "img_id": "item_19",
+      "filename": "item_19.png",
+      "true_model": "VAE",
+      "source_index": 3
+    },
+    {
+      "img_id": "item_20",
+      "filename": "item_20.png",
+      "true_model": "DCGAN",
+      "source_index": 2
+    },
+    {
+      "img_id": "item_21",
+      "filename": "item_21.png",
+      "true_model": "DCGAN",
+      "source_index": 0
+    },
+    {
+      "img_id": "item_22",
+      "filename": "item_22.png",
+      "true_model": "DDPM",
+      "source_index": 1
+    },
+    {
+      "img_id": "item_23",
+      "filename": "item_23.png",
+      "true_model": "DDPM",
+      "source_index": 7
+    },
+    {
+      "img_id": "item_24",
+      "filename": "item_24.png",
+      "true_model": "DCGAN",
+      "source_index": 9
+    },
+    {
+      "img_id": "item_25",
+      "filename": "item_25.png",
+      "true_model": "VAE",
+      "source_index": 9
+    },
+    {
+      "img_id": "item_26",
+      "filename": "item_26.png",
+      "true_model": "VAE",
+      "source_index": 6
+    },
+    {
+      "img_id": "item_27",
+      "filename": "item_27.png",
+      "true_model": "DDPM",
+      "source_index": 9
+    },
+    {
+      "img_id": "item_28",
+      "filename": "item_28.png",
+      "true_model": "DDPM",
+      "source_index": 3
+    },
+    {
+      "img_id": "item_29",
+      "filename": "item_29.png",
+      "true_model": "Real",
+      "source_index": 2
+    },
+    {
+      "img_id": "item_30",
+      "filename": "item_30.png",
+      "true_model": "Real",
+      "source_index": 0
+    },
+    {
+      "img_id": "item_31",
+      "filename": "item_31.png",
+      "true_model": "DDPM",
+      "source_index": 8
+    },
+    {
+      "img_id": "item_32",
+      "filename": "item_32.png",
+      "true_model": "DCGAN",
+      "source_index": 7
+    },
+    {
+      "img_id": "item_33",
+      "filename": "item_33.png",
+      "true_model": "Real",
+      "source_index": 5
+    },
+    {
+      "img_id": "item_34",
+      "filename": "item_34.png",
+      "true_model": "Real",
+      "source_index": 6
+    },
+    {
+      "img_id": "item_35",
+      "filename": "item_35.png",
+      "true_model": "Real",
+      "source_index": 8
+    },
+    {
+      "img_id": "item_36",
+      "filename": "item_36.png",
+      "true_model": "VAE",
+      "source_index": 4
+    },
+    {
+      "img_id": "item_37",
+      "filename": "item_37.png",
+      "true_model": "VAE",
+      "source_index": 5
+    },
+    {
+      "img_id": "item_38",
+      "filename": "item_38.png",
+      "true_model": "VAE",
+      "source_index": 7
+    },
+    {
+      "img_id": "item_39",
+      "filename": "item_39.png",
+      "true_model": "Real",
+      "source_index": 1
+    },
+    {
+      "img_id": "item_40",
+      "filename": "item_40.png",
+      "true_model": "Real",
+      "source_index": 7
+    }
+  ]
+}
