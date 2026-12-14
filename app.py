@@ -16,6 +16,7 @@ from demo.model_loader import ModelLoader, get_model_loader
 from demo.tab_compare import build_compare_tab
 from demo.tab_dcgan import build_dcgan_tab
 from demo.tab_ddpm import build_ddpm_tab
+from demo.tab_human_eval import build_human_eval_tab
 from demo.tab_vae import build_vae_tab
 
 APP_THEME = gr.themes.Base(
@@ -558,7 +559,7 @@ def _build_header_html(loader: ModelLoader | None = None) -> str:
 
 
 def build_app(loader: ModelLoader | None = None, preload_defaults: bool = True) -> gr.Blocks:
-    """Khởi tạo giao diện Gradio 4 tab theo kiến trúc module với hàng đợi bảo vệ VRAM."""
+    """Khởi tạo giao diện Gradio 5 tab theo kiến trúc module với hàng đợi bảo vệ VRAM."""
     loader = loader or get_model_loader()
 
     with gr.Blocks(title="CelebA Face Generation") as demo:
@@ -573,6 +574,8 @@ def build_app(loader: ModelLoader | None = None, preload_defaults: bool = True) 
                 build_vae_tab(loader)
             with gr.Tab("DCGAN"):
                 build_dcgan_tab(loader)
+            with gr.Tab("Đánh giá mù"):
+                build_human_eval_tab(loader)
 
     demo.queue(default_concurrency_limit=1, max_size=20)
     return demo

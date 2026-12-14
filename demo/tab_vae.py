@@ -77,9 +77,22 @@ def run_vae_reconstruct(
     return [(sample["pil_320"], "Ảnh gốc"), (tensor_to_pil(recon, upscale=320), "Ảnh tái tạo")]
 
 
+def slerp_latent(z1: torch.Tensor, z2: torch.Tensor, steps: int = 7) -> torch.Tensor:
+    """Nội suy cầu SLERP giữa hai vector tiềm ẩn 1D trên vỏ cầu N(0, I)."""
+    ts = torch.linspace(0.0, 1.0, steps=steps, device=z1.device).unsqueeze(1)
+    n1 = z1.norm().clamp_min(1e-8)
+    n2 = z2.norm().clamp_min(1e-8)
+    cos_omega = torch.dot(z1 / n1, z2 / n2).clamp(-1.0, 1.0)
+    omega = torch.acos(cos_omega)
+    sin_omega = torch.sin(omega)
+    if sin_omega.abs() < 1e-6:
+        return (1.0 - ts) * z1 + ts * z2
+    return (torch.sin((1.0 - ts) * omega) * z1 + torch.sin(ts * omega) * z2) / sin_omega
+
+
 @torch.inference_mode()
 def run_latent_walk(seed_a: Any, seed_b: Any, loader: ModelLoader) -> Image.Image:
-    """Nội suy tuyến tính 7 bước giữa hai vector tiềm ẩn tạo từ Seed A và Seed B."""
+    """Nội suy cầu (SLERP) 7 bước giữa hai vector tiềm ẩn tạo từ Seed A và Seed B."""
     if _is_blank_or_invalid_seed(seed_a) or _is_blank_or_invalid_seed(seed_b):
         gr.Warning("Seed A hoặc Seed B đang trống/không hợp lệ — đang dùng mặc định (42 / 123).")
     seed_a_int = sanitize_seed(seed_a, 42)
@@ -95,8 +108,7 @@ def run_latent_walk(seed_a: Any, seed_b: Any, loader: ModelLoader) -> Image.Imag
         for s_int in (seed_a_int, seed_b_int):
             gen = torch.Generator(device=loader.device).manual_seed(s_int)
             endpoints.append(torch.randn(1, vae.latent_dim, generator=gen, device=loader.device))
-        alpha = torch.linspace(0, 1, steps=7, device=loader.device).unsqueeze(1)
-        latents = torch.lerp(endpoints[0], endpoints[1], alpha)
+        latents = slerp_latent(endpoints[0].squeeze(0), endpoints[1].squeeze(0), steps=7)
         imgs = vae.decode(latents)
     finally:
         vae.train(was_training)
@@ -201,7 +213,7 @@ def build_vae_tab(loader: ModelLoader) -> None:
             interactive=False,
             elem_classes=["clean-img"],
         )
-        gr.HTML('<div class="card-sub">Từ trái sang phải (α = 0 → 1), khuôn mặt chuyển dần từ Seed A sang Seed B.</div>')
+        gr.HTML('<div class="card-sub">Nội suy cầu SLERP từ trái sang phải (α = 0 → 1), giữ ổn định chuẩn vector ‖z‖ khi chuyển từ Seed A sang Seed B.</div>')
 
     walk_btn.click(
         fn=lambda a, b: run_latent_walk(a, b, loader),

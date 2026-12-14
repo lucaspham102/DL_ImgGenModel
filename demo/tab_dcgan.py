@@ -298,7 +298,12 @@ def build_dcgan_tab(loader: ModelLoader) -> None:
 @torch.inference_mode()
 def export_report_figure(loader: ModelLoader, out_path: str, seeds: Optional[List[int]] = None,
                          walk_seeds=(7, 123), steps: int = 8) -> str:
-    """(a) Truncation: hàng = seed, cột = ψ. (b) Latent walk: SLERP vs tuyến tính, ghi ‖z‖."""
+    """
+    Xuất hình Bonus DCGAN (300 DPI) gồm 3 phần:
+      (a) Truncation trick (ψ ∈ [0.3..1.5], thấy rõ sụp đổ ở ψ ≤ 0.5)
+      (b) Latent walk SLERP vs Tuyến tính kèm chuẩn ‖z‖ từng khung
+      (c) Tiến hóa cùng một z qua Epoch 15 -> 20 -> 25 (kèm FID từng epoch)
+    """
     import os
     import matplotlib
     matplotlib.use("Agg")
@@ -312,11 +317,14 @@ def export_report_figure(loader: ModelLoader, out_path: str, seeds: Optional[Lis
     def tile(x):
         return ((x.clamp(-1, 1) + 1) / 2).permute(1, 2, 0).cpu().numpy()
 
-    fig = plt.figure(figsize=(12, 7.2))
-    top, bottom = fig.subfigures(2, 1, height_ratios=[len(seeds), 2.4], hspace=0.04)
+    fig = plt.figure(figsize=(12.2, 11.2))
+    top, middle, bottom = fig.subfigures(3, 1, height_ratios=[len(seeds), 2.35, 2.55], hspace=0.10)
 
+    # (a) Truncation trick
     ax = top.subplots(len(seeds), len(psis))
-    top.suptitle("(a) Truncation trick (thu hẹp z·ψ) — cùng một z trên mỗi hàng", fontsize=12, fontweight="bold")
+    top.subplots_adjust(top=0.86)
+    top.suptitle("(a) Truncation trick (thu hẹp z' = ψ·z) — cùng một z trên mỗi hàng",
+                 fontsize=12, fontweight="bold", y=0.98)
     for r, s in enumerate(seeds):
         z = sample_z(1, nz, s, device)
         imgs = g(torch.cat([truncate_z(z, p) for p in psis]))
@@ -328,8 +336,11 @@ def export_report_figure(loader: ModelLoader, out_path: str, seeds: Optional[Lis
                 ax[r, c].set_title(f"ψ = {p}" + (" (gốc)" if p == 1.0 else ""), fontsize=10)
         ax[r, 0].set_ylabel(f"seed {s}", fontsize=9)
 
-    ax = bottom.subplots(2, steps)
-    bottom.suptitle(f"(b) Latent walk seed {walk_seeds[0]} → seed {walk_seeds[1]}", fontsize=12, fontweight="bold")
+    # (b) Latent walk: SLERP vs Tuyến tính
+    ax = middle.subplots(2, steps)
+    middle.subplots_adjust(top=0.84)
+    middle.suptitle(f"(b) Latent walk seed {walk_seeds[0]} → seed {walk_seeds[1]} (SLERP vs Tuyến tính)",
+                    fontsize=12, fontweight="bold", y=0.98)
     z1 = sample_z(1, nz, walk_seeds[0], device)[0]
     z2 = sample_z(1, nz, walk_seeds[1], device)[0]
     for r, method in enumerate(["slerp", "linear"]):
@@ -341,6 +352,39 @@ def export_report_figure(loader: ModelLoader, out_path: str, seeds: Optional[Lis
             ax[r, c].set_yticks([])
             ax[r, c].set_xlabel(f"‖z‖={zs[c].norm().item():.1f}", fontsize=8)
         ax[r, 0].set_ylabel("SLERP" if method == "slerp" else "Tuyến tính", fontsize=10)
+
+    # (c) Tiến hóa qua Epoch 15 -> 20 -> 25
+    prog_epochs = sorted(EPOCH_CKPTS)
+    prog_models = {}
+    for ep in prog_epochs:
+        try:
+            prog_models[ep] = loader.get_dcgan(EPOCH_CKPTS[ep])
+        except FileNotFoundError:
+            continue
+    fids = load_epoch_fids()
+    pair_seeds = [(42, 7), (2024, 123)]  # 2 hàng × 2 cặp = 4 khuôn mặt qua 3 epoch -> 2 hàng × 6 cột
+    n_ep = len(prog_models)
+    ax = bottom.subplots(len(pair_seeds), max(1, n_ep * 2))
+    bottom.subplots_adjust(top=0.76)
+    bottom.suptitle("(c) Tiến hóa cùng vector z qua các mốc huấn luyện (Epoch 15 → 20 → 25)",
+                    fontsize=12, fontweight="bold", y=0.98)
+    if prog_models:
+        eps_avail = sorted(prog_models)
+        for r, (sa, sb) in enumerate(pair_seeds):
+            for p_idx, s_val in enumerate((sa, sb)):
+                z_pair = sample_z(1, prog_models[eps_avail[0]].nz, s_val, device)
+                for c_ep, ep in enumerate(eps_avail):
+                    col = p_idx * n_ep + c_ep
+                    img_ep = prog_models[ep].generator(z_pair)[0]
+                    ax[r, col].imshow(tile(img_ep))
+                    ax[r, col].set_xticks([])
+                    ax[r, col].set_yticks([])
+                    if r == 0:
+                        fid_str = f"\n(FID {fids[ep]:.2f})" if fids.get(ep) is not None else ""
+                        ax[r, col].set_title(f"Ep {ep}{fid_str}", fontsize=9.2)
+                    ax[r, col].set_xlabel(f"seed {s_val}", fontsize=8)
+        ax[0, 0].set_ylabel("Nhóm A", fontsize=9.5)
+        ax[1, 0].set_ylabel("Nhóm B", fontsize=9.5)
 
     os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
     fig.savefig(out_path, dpi=300, bbox_inches="tight", facecolor="white")
