@@ -36,6 +36,7 @@ from demo.tab_ddpm import (
     MASK_PREVIEW_RGB,
     SLIDER_MODE_MASKED,
     SLIDER_MODE_ORIG,
+    align_face_for_celeba,
     build_rect_mask,
     extract_image_and_mask_from_editor,
     make_editor_display_with_preset,
@@ -404,6 +405,43 @@ def main() -> None:
         # 10) Kiểm tra build_app(preload_defaults=True) khởi tạo sẵn không cảnh báo
         blocks_pre = app.build_app(loader, preload_defaults=True)
         assert isinstance(blocks_pre, gr.Blocks)
+
+        # 11) Kiểm tra align_face_for_celeba 3 tầng (2-Eye Align / Haar Calibrated / CenterCrop) & không viền đen
+        import cv2
+        test_raw_path = PROJECT_ROOT / "data" / "celeba" / "test" / "182641.jpg"
+        if test_raw_path.is_file():
+            with Image.open(test_raw_path) as raw_im:
+                raw_arr = np.asarray(raw_im.convert("RGB"), dtype=np.uint8)
+            padded = cv2.copyMakeBorder(raw_arr, 100, 80, 60, 140, cv2.BORDER_REFLECT_101)
+            ph, pw = padded.shape[:2]
+            rot_m = cv2.getRotationMatrix2D((pw / 2.0, ph / 2.0), -12.0, 1.0)
+            rot_arr = cv2.warpAffine(padded, rot_m, (pw, ph), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REFLECT_101)
+            al1, ok1, st1 = align_face_for_celeba(Image.fromarray(rot_arr, mode="RGB"), out_size=320)
+            assert ok1 and "2-Eye Align" in st1, f"Kỳ vọng 2-Eye Align, nhận: {st1}"
+            assert al1.size == (320, 320) and al1.mode == "RGB"
+            al1_arr = np.asarray(al1, dtype=np.float32)
+            assert min(
+                al1_arr[0, :, :].mean(), al1_arr[-1, :, :].mean(),
+                al1_arr[:, 0, :].mean(), al1_arr[:, -1, :].mean(),
+            ) > 10.0, "Phát hiện viền đen sau 2-Eye Align"
+
+            # Kịch bản ảnh thật chỉ bắt được mặt (chưa đủ 2 mắt) sát mép nền sáng -> Haar Calibrated không viền đen
+            tier2_path = PROJECT_ROOT / "data" / "celeba" / "test" / "182639.jpg"
+            if tier2_path.is_file():
+                with Image.open(tier2_path) as t2_im:
+                    t2_rgb = t2_im.convert("RGB")
+                light_bg = Image.new("RGB", (320, 320), (210, 210, 210))
+                light_bg.paste(t2_rgb, (10, 10))
+                al2, ok2, st2 = align_face_for_celeba(light_bg, out_size=320)
+                assert ok2 and "Haar Calibrated" in st2, f"Kỳ vọng Haar Calibrated, nhận: {st2}"
+                assert al2.size == (320, 320) and al2.mode == "RGB"
+                al2_arr = np.asarray(al2, dtype=np.float32)
+                assert al2_arr[:12, :12, :].mean() > 50.0, "Góc ngoài sau BORDER_REFLECT_101 không được bị pad đen"
+
+        blank_img = Image.new("RGB", (300, 200), (180, 180, 180))
+        al3, ok3, st3 = align_face_for_celeba(blank_img, out_size=320)
+        assert (not ok3) and ("CenterCrop" in st3), f"Kỳ vọng CenterCrop fallback, nhận: {st3}"
+        assert al3.size == (320, 320) and al3.mode == "RGB"
 
         print("[PASS] Test 4 (Import & Headless App Check): Khởi tạo app.py, ImageEditor/Slider và cả 4 tab thành công.")
     except Exception as exc:

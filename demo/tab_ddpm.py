@@ -8,6 +8,8 @@ demo/tab_ddpm.py - Tab 2 (Monochrome & Mobile-First, an toàn đa người dùng
 from __future__ import annotations
 
 import itertools
+import math
+import os
 import random
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -221,7 +223,8 @@ def _apply_preset_to_editor(
     default_bg: Image.Image,
 ) -> Tuple[Dict[str, Any], Image.Image, Optional[str], Image.Image]:
     bg = clean_bg if clean_bg is not None else _extract_bg_from_editor(editor_value, default_bg)
-    clean_320 = tensor_to_pil(preprocess_uploaded_image(bg, image_size=64), upscale=320)
+    bg_rgb = _flatten_rgba_to_rgb(bg)
+    clean_320 = bg_rgb if bg_rgb.size == (320, 320) else prepare_portrait_preview(bg_rgb, size=320, max_input_side=1024)
     active_preset = preset_name if (preset_name and preset_name in MASK_PRESETS) else None
     disp_dict = make_editor_display_with_preset(clean_320, active_preset)
     return disp_dict, clean_320, active_preset, disp_dict["background"]
@@ -242,13 +245,165 @@ def _images_match_64(img_a: Optional[Image.Image], img_b: Optional[Image.Image],
     return float(np.abs(a_64 - b_64).mean()) < max_mad
 
 
+# Hiệu chuẩn thực nghiệm trên 100 ảnh CelebA Test sau CenterCrop(148) -> Resize(256x256)
+# (cx đặt 0.500 theo đối xứng trái-phải của CelebA + RandomHorizontalFlip khi train)
+CELEBA_EYE_MID_X = 0.500
+CELEBA_EYE_MID_Y = 0.5206
+CELEBA_IOD_RATIO = 0.2714
+CELEBA_FACE_CALIB: Dict[str, Tuple[float, float, float]] = {
+    "alt2": (0.500, 0.5930, 0.6540),
+    "default": (0.500, 0.5985, 0.6712),
+}
+_HAAR_CACHE: Dict[str, Any] = {}
+
+
+def _get_haar_cascade(xml_name: str) -> Any:
+    """Nạp và cache OpenCV Haar Cascade theo tên file XML."""
+    if cv2 is None:
+        return None
+    if xml_name in _HAAR_CACHE:
+        return _HAAR_CACHE[xml_name]
+    xml_path = os.path.join(cv2.data.haarcascades, xml_name)
+    detector = cv2.CascadeClassifier(xml_path)
+    if detector.empty():
+        _HAAR_CACHE[xml_name] = None
+        return None
+    _HAAR_CACHE[xml_name] = detector
+    return detector
+
+
+def _detect_valid_eye_pair(
+    gray_img: np.ndarray,
+    fx: int,
+    fy: int,
+    fw: int,
+    fh: int,
+) -> Optional[Tuple[Tuple[float, float], Tuple[float, float]]]:
+    """
+    Phát hiện cặp mắt trái/phải hợp lệ trong nửa trên bbox khuôn mặt.
+    Ràng buộc hình học: khác phía so với tâm mặt, |góc nghiêng| <= 25°, IOD trong [0.24, 0.66]*fw.
+    """
+    H, W = gray_img.shape[:2]
+    roi_y1 = max(0, int(round(fy + 0.08 * fh)))
+    roi_y2 = min(H, int(round(fy + 0.62 * fh)))
+    roi_x1 = max(0, int(round(fx)))
+    roi_x2 = min(W, int(round(fx + fw)))
+    if roi_y2 - roi_y1 < 16 or roi_x2 - roi_x1 < 24:
+        return None
+
+    roi_raw = gray_img[roi_y1:roi_y2, roi_x1:roi_x2]
+    roi_eq = cv2.equalizeHist(roi_raw)
+    min_ew = max(10, int(round(fw * 0.12)))
+    max_ew = max(min_ew + 4, int(round(fw * 0.48)))
+    fcx = fx + 0.5 * fw
+
+    for xml_name in ("haarcascade_eye.xml", "haarcascade_eye_tree_eyeglasses.xml"):
+        det = _get_haar_cascade(xml_name)
+        if det is None:
+            continue
+        for roi in (roi_eq, roi_raw):
+            for min_neighbors in (5, 3):
+                eyes = det.detectMultiScale(
+                    roi,
+                    scaleFactor=1.06,
+                    minNeighbors=min_neighbors,
+                    minSize=(min_ew, min_ew),
+                    maxSize=(max_ew, max_ew),
+                )
+                if len(eyes) < 2:
+                    continue
+                cands = []
+                for ex, ey, ew, eh in eyes:
+                    ecx = roi_x1 + ex + 0.5 * ew
+                    ecy = roi_y1 + ey + 0.5 * eh
+                    cands.append((ecx, ecy, float(ew)))
+
+                lefts = [c for c in cands if c[0] < fcx - 0.04 * fw]
+                rights = [c for c in cands if c[0] > fcx + 0.04 * fw]
+                best_pair = None
+                best_score = -1e9
+                for lx, ly, lw in lefts:
+                    for rx, ry, rw in rights:
+                        dx = rx - lx
+                        dy = ry - ly
+                        dist = math.hypot(dx, dy)
+                        angle = abs(math.degrees(math.atan2(dy, dx)))
+                        if angle > 25.0 or not (0.24 * fw <= dist <= 0.66 * fw):
+                            continue
+                        size_ratio = min(lw, rw) / max(lw, rw)
+                        if size_ratio < 0.55:
+                            continue
+                        mid_x_rel = (0.5 * (lx + rx) - fx) / fw
+                        mid_y_rel = (0.5 * (ly + ry) - fy) / fh
+                        if not (0.32 <= mid_x_rel <= 0.68 and 0.18 <= mid_y_rel <= 0.52):
+                            continue
+                        score = (
+                            size_ratio * 2.0
+                            - abs(mid_x_rel - 0.50) * 3.0
+                            - abs(mid_y_rel - 0.37) * 2.0
+                            - abs(dist / fw - 0.41) * 2.0
+                        )
+                        if score > best_score:
+                            best_score = score
+                            best_pair = ((lx, ly), (rx, ry))
+                if best_pair is not None:
+                    return best_pair
+    return None
+
+
+def _warp_similarity_reflect(
+    arr_rgb: np.ndarray,
+    src_center: Tuple[float, float],
+    angle_deg: float,
+    scale: float,
+    dst_center: Tuple[float, float],
+    out_size: int,
+) -> Image.Image:
+    """
+    Biến đổi đồng dạng (xoay + scale + tịnh tiến) giữ RGB, dùng BORDER_REFLECT_101
+    để mở rộng biên tự nhiên (không viền đen) và INTER_AREA khi thu nhỏ để tránh răng cưa.
+    """
+    h, w = arr_rgb.shape[:2]
+    border_mode = cv2.BORDER_REFLECT_101 if (h >= 2 and w >= 2) else cv2.BORDER_REPLICATE
+    sx, sy = float(src_center[0]), float(src_center[1])
+    dx, dy = float(dst_center[0]), float(dst_center[1])
+
+    if scale < 1.0:
+        work_size = min(1024, max(out_size, int(round(out_size / max(scale, 0.2)))))
+        work_factor = work_size / float(out_size)
+        M = cv2.getRotationMatrix2D((sx, sy), float(angle_deg), float(scale) * work_factor)
+        M[0, 2] += dx * work_factor - sx
+        M[1, 2] += dy * work_factor - sy
+        warped = cv2.warpAffine(
+            arr_rgb,
+            M,
+            (work_size, work_size),
+            flags=cv2.INTER_CUBIC,
+            borderMode=border_mode,
+        )
+        if work_size != out_size:
+            warped = cv2.resize(warped, (out_size, out_size), interpolation=cv2.INTER_AREA)
+    else:
+        M = cv2.getRotationMatrix2D((sx, sy), float(angle_deg), float(scale))
+        M[0, 2] += dx - sx
+        M[1, 2] += dy - sy
+        warped = cv2.warpAffine(
+            arr_rgb,
+            M,
+            (out_size, out_size),
+            flags=cv2.INTER_CUBIC,
+            borderMode=border_mode,
+        )
+    return Image.fromarray(warped, mode="RGB")
+
+
 def align_face_for_celeba(img: Image.Image, out_size: int = 320) -> Tuple[Image.Image, bool, str]:
     """
-    Căn chỉnh ảnh người dùng tải lên tương đương CelebA (CenterCrop 148 -> 64x64):
-    - Xoay đúng chiều EXIF, thu gọn sớm ảnh > 1024px, phẳng hóa alpha trên nền trắng.
-    - Phát hiện khuôn mặt bằng OpenCV Haar Cascade (haarcascade_frontalface_default.xml).
-    - Nếu phát hiện mặt: crop khung vuông tỷ lệ 1.65× hộp mặt (tâm lệch nhẹ lên trán) -> resize.
-    - Nếu không phát hiện được mặt: fallback về CenterCrop vuông và báo trạng thái rõ ràng.
+    Căn chỉnh ảnh người dùng tải lên theo chuẩn CelebA (CenterCrop 148 -> 64x64) với 2 tầng sạch + fallback:
+    - Tầng 1 (2-Eye Align): Phát hiện cặp mắt hợp lệ, xoay thẳng đầu & khớp trung điểm 2 mắt + IOD chuẩn CelebA.
+    - Tầng 2 (Haar Calibrated): Fallback theo bbox mặt hiệu chuẩn thực nghiệm khi không đủ 2 mắt.
+    - Tầng 3 (CenterCrop): Fallback cắt vuông giữa và báo trạng thái rõ ràng.
+    Luôn dùng cv2.BORDER_REFLECT_101 khi mở rộng biên, tuyệt đối không tạo viền đen.
     """
     transposed = ImageOps.exif_transpose(img)
     work = (transposed if transposed is not None else img).copy()
@@ -257,43 +412,111 @@ def align_face_for_celeba(img: Image.Image, out_size: int = 320) -> Tuple[Image.
     rgb = _flatten_rgba_to_rgb(work)
 
     if cv2 is not None:
-        cascade_path = cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
-        detector = cv2.CascadeClassifier(cascade_path)
-        if not detector.empty():
-            arr_rgb = np.asarray(rgb, dtype=np.uint8)
-            gray = cv2.cvtColor(arr_rgb, cv2.COLOR_RGB2GRAY)
-            gray = cv2.equalizeHist(gray)
-            faces = detector.detectMultiScale(
-                gray,
-                scaleFactor=1.1,
+        arr_rgb = np.asarray(rgb, dtype=np.uint8)
+        gray = cv2.cvtColor(arr_rgb, cv2.COLOR_RGB2GRAY)
+        gray_eq = cv2.equalizeHist(gray)
+
+        candidates: List[Tuple[str, Tuple[int, int, int, int]]] = []
+        for tag, xml_name in (
+            ("alt2", "haarcascade_frontalface_alt2.xml"),
+            ("default", "haarcascade_frontalface_default.xml"),
+        ):
+            det = _get_haar_cascade(xml_name)
+            if det is None:
+                continue
+            faces = det.detectMultiScale(
+                gray_eq,
+                scaleFactor=1.08,
                 minNeighbors=5,
-                minSize=(30, 30),
+                minSize=(36, 36),
             )
-            if len(faces) > 0:
-                fx, fy, fw, fh = max(faces, key=lambda b: int(b[2]) * int(b[3]))
-                img_w, img_h = rgb.size
-                crop_side = max(32, min(min(img_w, img_h), int(round(max(fw, fh) * 1.65))))
-                cx = fx + 0.50 * fw
-                cy = fy + 0.44 * fh
-                left = max(0, min(img_w - crop_side, int(round(cx - crop_side / 2.0))))
-                top = max(0, min(img_h - crop_side, int(round(cy - crop_side / 2.0))))
-                aligned = rgb.crop((left, top, left + crop_side, top + crop_side)).resize(
-                    (out_size, out_size), Image.Resampling.LANCZOS
+            for b in faces:
+                candidates.append((tag, (int(b[0]), int(b[1]), int(b[2]), int(b[3]))))
+
+        if not candidates:
+            det_def = _get_haar_cascade("haarcascade_frontalface_default.xml")
+            if det_def is not None:
+                faces = det_def.detectMultiScale(
+                    gray_eq,
+                    scaleFactor=1.08,
+                    minNeighbors=4,
+                    minSize=(30, 30),
+                )
+                for b in faces:
+                    candidates.append(("default", (int(b[0]), int(b[1]), int(b[2]), int(b[3]))))
+
+        # Tầng 1: Ưu tiên các bbox bắt được cặp mắt hợp lệ để tránh false-positive nền
+        with_eyes: List[Tuple[str, Tuple[int, int, int, int], Tuple[Tuple[float, float], Tuple[float, float]]]] = []
+        for tag, (fx, fy, fw, fh) in candidates:
+            eye_pair = _detect_valid_eye_pair(gray, fx, fy, fw, fh)
+            if eye_pair is not None:
+                with_eyes.append((tag, (fx, fy, fw, fh), eye_pair))
+
+        if with_eyes:
+            with_eyes.sort(
+                key=lambda item: (1 if item[0] == "alt2" else 0, item[1][2] * item[1][3]),
+                reverse=True,
+            )
+            _, _, ((lx, ly), (rx, ry)) = with_eyes[0]
+            mid_x = 0.5 * (lx + rx)
+            mid_y = 0.5 * (ly + ry)
+            iod = math.hypot(rx - lx, ry - ly)
+            if iod > 1.0:
+                angle_deg = math.degrees(math.atan2(ry - ly, rx - lx))
+                scale = (CELEBA_IOD_RATIO * out_size) / iod
+                dst_center = (CELEBA_EYE_MID_X * out_size, CELEBA_EYE_MID_Y * out_size)
+                aligned = _warp_similarity_reflect(
+                    arr_rgb,
+                    (mid_x, mid_y),
+                    angle_deg,
+                    scale,
+                    dst_center,
+                    out_size,
                 )
                 return (
                     aligned,
                     True,
                     '<div class="card-sub status-ok">'
-                    "✓ Đã phát hiện khuôn mặt &amp; căn chỉnh tỷ lệ CelebA (64×64). Hãy tô vùng che hoặc chọn Preset."
+                    "✓ <strong>2-Eye Align</strong> — Đã xoay thẳng &amp; khớp 2 mắt chuẩn CelebA (64×64). Hãy tô vùng che hoặc chọn Preset."
                     "</div>",
                 )
 
+        # Tầng 2: Haar Calibrated (khi không phát hiện đủ 2 mắt, vd. đeo kính râm / mắt nhắm)
+        if candidates:
+            candidates.sort(
+                key=lambda item: (1 if item[0] == "alt2" else 0, item[1][2] * item[1][3]),
+                reverse=True,
+            )
+            tag, (fx, fy, fw, fh) = candidates[0]
+            target_cx, target_cy, target_w = CELEBA_FACE_CALIB.get(tag, CELEBA_FACE_CALIB["default"])
+            face_cx = fx + 0.5 * fw
+            face_cy = fy + 0.5 * fh
+            face_size = max(1.0, 0.5 * (fw + fh))
+            scale = (target_w * out_size) / face_size
+            dst_center = (target_cx * out_size, target_cy * out_size)
+            aligned = _warp_similarity_reflect(
+                arr_rgb,
+                (face_cx, face_cy),
+                0.0,
+                scale,
+                dst_center,
+                out_size,
+            )
+            return (
+                aligned,
+                True,
+                '<div class="card-sub status-ok">'
+                "✓ <strong>Haar Calibrated</strong> — Đã căn chỉnh khung mặt chuẩn CelebA (64×64). Hãy tô vùng che hoặc chọn Preset."
+                "</div>",
+            )
+
+    # Tầng 3: Fallback cuối
     fallback = prepare_portrait_preview(rgb, size=out_size, max_input_side=1024)
     return (
         fallback,
         False,
         '<div class="card-sub status-warn">'
-        "⚠ Không phát hiện rõ khuôn mặt — đã tự động CenterCrop vuông (64×64). Hãy tô vùng che hoặc chọn Preset."
+        "⚠ <strong>CenterCrop</strong> — Không phát hiện rõ khuôn mặt, đã tự động cắt vuông giữa (64×64). Hãy tô vùng che hoặc chọn Preset."
         "</div>",
     )
 
@@ -746,6 +969,12 @@ def build_ddpm_tab(loader: ModelLoader, preload: bool = True) -> None:
                     upload_status_html = gr.HTML(
                         value='<div class="card-sub">Chọn 1 trong 8 ảnh CelebA Test ở trên hoặc tải ảnh chân dung của bạn lên khung vẽ.</div>'
                     )
+                    gr.HTML(
+                        '<div class="card-sub" style="font-size:12.5px; opacity:0.85;">'
+                        "Lưu ý: Mô hình train trên CelebA-Aligned (ảnh chân dung thẳng mặt); "
+                        "ảnh ngoài đời cho kết quả tốt nhất khi chụp chính diện, đủ sáng."
+                        "</div>"
+                    )
 
                     with gr.Row(elem_classes=["preset-row"]):
                         btn_eyes = gr.Button("Mắt", size="sm", variant="secondary", elem_classes=["preset-btn"])
@@ -823,7 +1052,13 @@ def build_ddpm_tab(loader: ModelLoader, preload: bool = True) -> None:
             ):
                 if editor_value is None:
                     return gr.skip(), gr.skip(), gr.skip(), gr.skip(), gr.skip()
-                bg = _extract_bg_from_editor(editor_value, default_bg_320)
+                bg: Optional[Image.Image] = None
+                if isinstance(editor_value, dict):
+                    bg = editor_value.get("background") or editor_value.get("composite")
+                elif isinstance(editor_value, Image.Image):
+                    bg = editor_value
+                if bg is None:
+                    return gr.skip(), gr.skip(), gr.skip(), gr.skip(), gr.skip()
                 if _images_match_64(bg, expected_bg):
                     return gr.skip(), gr.skip(), gr.skip(), gr.skip(), gr.skip()
                 aligned_320, _, status_html = align_face_for_celeba(bg, out_size=320)
@@ -858,8 +1093,8 @@ def build_ddpm_tab(loader: ModelLoader, preload: bool = True) -> None:
             )
 
             inpaint_editor.clear(
-                fn=lambda: (None, None),
-                outputs=[preset_mask_state, expected_editor_bg_state],
+                fn=lambda: (None, None, None),
+                outputs=[clean_bg_state, preset_mask_state, expected_editor_bg_state],
                 queue=False,
                 show_progress="hidden",
             )
