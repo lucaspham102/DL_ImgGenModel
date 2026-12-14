@@ -283,7 +283,7 @@ def align_face_for_celeba(img: Image.Image, out_size: int = 320) -> Tuple[Image.
                 return (
                     aligned,
                     True,
-                    '<div class="card-sub" style="color:#059669;">'
+                    '<div class="card-sub status-ok">'
                     "✓ Đã phát hiện khuôn mặt &amp; căn chỉnh tỷ lệ CelebA (64×64). Hãy tô vùng che hoặc chọn Preset."
                     "</div>",
                 )
@@ -292,7 +292,7 @@ def align_face_for_celeba(img: Image.Image, out_size: int = 320) -> Tuple[Image.
     return (
         fallback,
         False,
-        '<div class="card-sub" style="color:#D97706;">'
+        '<div class="card-sub status-warn">'
         "⚠ Không phát hiện rõ khuôn mặt — đã tự động CenterCrop vuông (64×64). Hãy tô vùng che hoặc chọn Preset."
         "</div>",
     )

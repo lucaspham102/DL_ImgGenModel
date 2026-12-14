@@ -277,7 +277,7 @@ def render_results_html(csv_path: Path = VOTES_CSV_PATH) -> str:
         f'<div class="card-sub" style="margin:0 0 8px 0;">'
         f"Tổng số phiếu: <strong>{total_votes}</strong> · Người chấm: <strong>{unique_raters}</strong>"
         f"</div>"
-        '<table class="bench-table">'
+        '<table class="bench-table eval-table">'
         "<thead><tr>"
         "<th>Nguồn ảnh</th>"
         "<th>Phiếu</th>"
@@ -384,7 +384,7 @@ def build_human_eval_tab(loader: ModelLoader) -> None:
             container=False,
             interactive=False,
             height=280,
-            elem_classes=["clean-img"],
+            elem_classes=["clean-img", "eval-face"],
         )
 
         with gr.Row():

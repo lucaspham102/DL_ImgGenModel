@@ -103,6 +103,7 @@ APP_CSS = """
     border: none !important;
     border-radius: 10px !important;
     padding: 10px 22px !important;
+    white-space: nowrap !important;
 }
 .tab-nav button[role="tab"]:hover {
     background: var(--background-fill-secondary) !important;
@@ -178,6 +179,13 @@ button.primary, button.secondary {
     line-height: 1.5;
     font-variant-numeric: tabular-nums;
 }
+.card-sub strong {
+    color: var(--body-text-color);
+}
+.status-ok { color: #059669 !important; }
+.status-warn { color: #d97706 !important; }
+.dark .status-ok { color: #34d399 !important; }
+.dark .status-warn { color: #fbbf24 !important; }
 /* Ảnh và slider sạch sẽ */
 .clean-img, .clean-img > div, .clean-img img {
     border-radius: 8px !important;
@@ -187,6 +195,13 @@ button.primary, button.secondary {
     width: 100% !important;
     height: auto !important;
     display: block !important;
+}
+.eval-face img {
+    width: auto !important;
+    max-width: min(280px, 100%) !important;
+    max-height: 280px !important;
+    margin: 0 auto !important;
+    object-fit: contain !important;
 }
 /* Dải chọn mẫu & gallery đối chiếu: bỏ hoàn toàn khoảng trắng thừa và thanh cuộn dọc */
 .sample-strip,
@@ -230,7 +245,7 @@ button.primary, button.secondary {
     margin: 0 !important;
 }
 .sample-strip .thumbnail-item {
-    border: 1px solid #e5e7eb !important;
+    border: 1px solid var(--border-color-primary) !important;
 }
 .sample-strip .thumbnail-item img {
     width: 100% !important;
@@ -255,7 +270,7 @@ button.primary, button.secondary {
 }
 .result-gallery .thumbnail-item {
     border-radius: 8px !important;
-    border: 1px solid #e5e7eb !important;
+    border: 1px solid var(--border-color-primary) !important;
     overflow: hidden !important;
     height: auto !important;
 }
@@ -264,6 +279,10 @@ button.primary, button.secondary {
     color: #374151 !important;
     background: rgba(255, 255, 255, 0.92) !important;
     padding: 2px 6px !important;
+}
+.dark .result-gallery .caption-label {
+    color: var(--body-text-color) !important;
+    background: rgba(15, 23, 42, 0.88) !important;
 }
 /* Hàng 6 nút preset gọn 3x2 / 6x1 */
 .preset-row {
@@ -304,7 +323,7 @@ button.primary, button.secondary {
 .bench-table th,
 .bench-table td {
     padding: 8px 6px;
-    border-bottom: 1px solid #e5e7eb;
+    border-bottom: 1px solid var(--border-color-primary);
     white-space: nowrap;
 }
 .bench-table th {
@@ -312,7 +331,13 @@ button.primary, button.secondary {
     color: var(--muted);
     font-size: 12px;
     text-align: right;
+    white-space: normal;
+    line-height: 1.25;
 }
+.eval-table th:nth-child(1), .eval-table td:nth-child(1) { width: 33%; }
+.eval-table th:nth-child(2), .eval-table td:nth-child(2) { width: 15%; }
+.eval-table th:nth-child(3), .eval-table td:nth-child(3) { width: 24%; }
+.eval-table th:nth-child(4), .eval-table td:nth-child(4) { width: 28%; }
 .bench-table td {
     text-align: right;
     font-variant-numeric: tabular-nums;
@@ -345,6 +370,7 @@ button.primary, button.secondary {
         padding: 12px !important;
         gap: 10px !important;
     }
+    .row:not(.comparison-grid):has(> .mono-card) { flex-direction: column !important; gap: 10px !important; }
     .control-bar > .form { flex-basis: 100% !important; }
     .control-bar .block { min-width: min(125px, 100%) !important; }
     .control-bar .block:has(.slider_input_container) { flex-basis: 100% !important; }
