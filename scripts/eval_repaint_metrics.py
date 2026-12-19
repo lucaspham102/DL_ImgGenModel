@@ -1,6 +1,6 @@
 """
 scripts/eval_repaint_metrics.py - Đánh giá định lượng RePaint Inpainting:
-So sánh U=1 (No Jump) vs U=3 (Jump-back) với DDIM-50, eta=1.0, EMA
+So sánh U=1 (No Jump) vs U=3 (Jump-back) với DDIM-100, eta=1.0, EMA
 trên 50 ảnh đầu của tập CelebA Test (seed=42) qua 4 mask:
 Eyes, Mouth, Center Block, Right Half.
 
@@ -10,6 +10,7 @@ Chạy:
 
 from __future__ import annotations
 
+import argparse
 import json
 import math
 import os
@@ -38,6 +39,18 @@ MASK_SPECS: List[Tuple[str, Tuple[float, float, float, float]]] = [
     ("Center Block", MASK_PRESETS["Giữa"]),
     ("Right Half", MASK_PRESETS["Nửa mặt"]),
 ]
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Đánh giá định lượng RePaint Inpainting (U=1 vs U=3) trên CelebA Test"
+    )
+    parser.add_argument("--sample-steps", type=int, default=100, help="Số bước DDIM (mặc định 100)")
+    parser.add_argument("--eta", type=float, default=1.0, help="Tham số ngẫu nhiên DDIM eta (mặc định 1.0)")
+    parser.add_argument("--num-images", type=int, default=50, help="Số ảnh CelebA Test đánh giá (mặc định 50)")
+    parser.add_argument("--batch-size", type=int, default=25, help="Kích thước lô đánh giá (mặc định 25)")
+    parser.add_argument("--seed", type=int, default=42, help="Seed cố định (mặc định 42)")
+    return parser.parse_args()
 
 
 def _compute_boundary_seam_error(pred_01: torch.Tensor, gt_01: torch.Tensor, mask: torch.Tensor) -> float:
@@ -71,17 +84,19 @@ def _measure_single_image_latency(
     mask_one: torch.Tensor,
     u_steps: int,
     device: torch.device,
+    sample_steps: int = 100,
+    eta: float = 1.0,
     repeats: int = 5,
 ) -> float:
     _ = ddpm.inpaint(
-        x_one, mask_one, sampler="ddim", sample_steps=50, eta=1.0, resample_steps=u_steps, seed=42
+        x_one, mask_one, sampler="ddim", sample_steps=sample_steps, eta=eta, resample_steps=u_steps, seed=42
     )
     if device.type == "cuda":
         torch.cuda.synchronize(device)
     t0 = time.perf_counter()
     for i in range(repeats):
         _ = ddpm.inpaint(
-            x_one, mask_one, sampler="ddim", sample_steps=50, eta=1.0, resample_steps=u_steps, seed=42 + i
+            x_one, mask_one, sampler="ddim", sample_steps=sample_steps, eta=eta, resample_steps=u_steps, seed=42 + i
         )
     if device.type == "cuda":
         torch.cuda.synchronize(device)
@@ -90,9 +105,12 @@ def _measure_single_image_latency(
 
 @torch.no_grad()
 def main() -> None:
-    seed = 42
-    num_images = 50
-    batch_size = 25
+    args = parse_args()
+    seed = args.seed
+    num_images = args.num_images
+    batch_size = args.batch_size
+    sample_steps = args.sample_steps
+    eta = args.eta
     set_seed(seed)
 
     loader = get_model_loader()
@@ -116,8 +134,8 @@ def main() -> None:
         "seed": seed,
         "num_images": num_images,
         "sampler": "ddim",
-        "sample_steps": 50,
-        "eta": 1.0,
+        "sample_steps": sample_steps,
+        "eta": eta,
         "use_ema": True,
         "device": loader.device_name,
         "masks": {},
@@ -126,8 +144,12 @@ def main() -> None:
 
     # Đo single-image latency đại diện trên mask Eyes
     eyes_mask = build_rect_mask(*MASK_SPECS[0][1], size=64).to(device)
-    single_sec_u1 = _measure_single_image_latency(ddpm, real_batch[:1], eyes_mask, 1, device)
-    single_sec_u3 = _measure_single_image_latency(ddpm, real_batch[:1], eyes_mask, 3, device)
+    single_sec_u1 = _measure_single_image_latency(
+        ddpm, real_batch[:1], eyes_mask, 1, device, sample_steps=sample_steps, eta=eta
+    )
+    single_sec_u3 = _measure_single_image_latency(
+        ddpm, real_batch[:1], eyes_mask, 3, device, sample_steps=sample_steps, eta=eta
+    )
     print(f"[+] Single-image latency (Eyes): U=1 -> {single_sec_u1:.3f}s | U=3 -> {single_sec_u3:.3f}s")
 
     overall_acc: Dict[str, Dict[str, List[float]]] = {"U1": {}, "U3": {}}
@@ -160,8 +182,8 @@ def main() -> None:
                     xb,
                     mb,
                     sampler="ddim",
-                    sample_steps=50,
-                    eta=1.0,
+                    sample_steps=sample_steps,
+                    eta=eta,
                     resample_steps=u_steps,
                     seed=seed + b_idx,
                 )
